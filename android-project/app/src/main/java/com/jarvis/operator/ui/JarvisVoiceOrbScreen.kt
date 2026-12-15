@@ -119,7 +119,7 @@ fun JarvisVoiceOrbScreen(
         mode == VoiceSessionMode.PAUSED ->
             "Listening Paused · Say \"Jarvis suno\" or \"Hey Jarvis\" to resume"
         mode == VoiceSessionMode.ACTIVE_LISTENING ->
-            "Always-On Listening · Speak naturally in Hindi, Hinglish, or English"
+            "Listening · keep JARVIS open to use voice commands"
         mode == VoiceSessionMode.THINKING ->
             "Thinking with Gemini..."
         mode == VoiceSessionMode.SPEAKING ->
