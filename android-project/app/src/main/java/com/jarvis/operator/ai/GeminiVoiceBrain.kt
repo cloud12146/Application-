@@ -76,7 +76,7 @@ class GeminiVoiceBrain {
                     HealthCheckStatus(
                         status = "error",
                         geminiAuthenticated = false,
-                        error = "HTTP ${resp.code}: ${body.take(120)}"
+                        error = safeBackendMessage(resp.code, body)
                     )
                 }
             }
@@ -130,10 +130,10 @@ class GeminiVoiceBrain {
                     if (resp.isSuccessful) {
                         val parsed = json.decodeFromString<GeminiPlanResponse>(body)
                         return@withContext Result.success(parsed)
-                    } else if (resp.code in listOf(429, 502, 503) && attempt < 1) {
-                        lastErr = IOException("Transient HTTP ${resp.code}")
+                    } else if (resp.code in listOf(429, 500, 502, 503, 504) && attempt < 1) {
+                        lastErr = IOException(safeBackendMessage(resp.code, body))
                     } else {
-                        return@withContext Result.failure(IOException("Gemini backend error (${resp.code}): $body"))
+                        return@withContext Result.failure(IOException(safeBackendMessage(resp.code, body)))
                     }
                 }
             } catch (e: IOException) {
@@ -168,6 +168,20 @@ class GeminiVoiceBrain {
             }
         }
 
+    private fun safeBackendMessage(code: Int, body: String): String {
+        val trimmed = body.trim()
+        val looksLikeHtml = trimmed.startsWith("<!DOCTYPE", ignoreCase = true) ||
+            trimmed.startsWith("<html", ignoreCase = true) ||
+            trimmed.contains("<head", ignoreCase = true)
+        if (looksLikeHtml || trimmed.isBlank()) {
+            return when (code) {
+                500, 502, 503, 504 -> "JARVIS server abhi busy hai. Thodi der baad dobara boliye."
+                else -> "JARVIS server se jawab nahi mila. Dobara koshish kijiye."
+            }
+        }
+        return "JARVIS backend error ($code). ${trimmed.take(180)}"
+    }
+
     private fun escape(s: String): String =
-        "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\""
+        "\"\${s.replace("\\\\", "\\\\\\\\").replace("\"", "\\\\"").replace("\\n", "\\\\n")}\""
 }
