@@ -123,7 +123,7 @@ fun JarvisVoiceOrbScreen(
         mode == VoiceSessionMode.THINKING ->
             "Thinking with Gemini..."
         mode == VoiceSessionMode.SPEAKING ->
-            "Speaking · Say \"Jarvis ruko\" to stop"
+            "Speaking · microphone pauses during playback to prevent echo"
         else ->
             "Interrupted · Resuming listening..."
     }
