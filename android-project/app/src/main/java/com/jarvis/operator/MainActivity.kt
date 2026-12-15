@@ -138,6 +138,7 @@ class MainActivity : ComponentActivity() {
             }
             var initialPermissionsPrompted by remember { mutableStateOf(false) }
             var isPausedByVoice by remember { mutableStateOf(false) }
+            var isSessionEnded by remember { mutableStateOf(false) }
             var pendingSpecialQueue by remember { mutableStateOf<List<AndroidPermissionStatusItem>>(emptyList()) }
             var lastLatencySummary by remember { mutableStateOf<String?>(null) }
 
@@ -168,7 +169,7 @@ class MainActivity : ComponentActivity() {
             }
 
             fun launchVoiceMic() {
-                if (!isActivityForeground) return
+                if (!isActivityForeground || isSessionEnded) return
                 val currentMode = VoiceForegroundService.sessionMode.value
                 if (currentMode == VoiceSessionMode.SPEAKING || currentMode == VoiceSessionMode.THINKING) {
                     return
@@ -376,7 +377,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            fun speakAndContinue(text: String, routeTag: String = "", responseMs: Long = 0L) {
+            fun speakAndContinue(
+                text: String,
+                routeTag: String = "",
+                responseMs: Long = 0L,
+                resumeListening: Boolean = true
+            ) {
                 lastReply = text
                 recentTurns.add("assistant" to text)
                 // Always close active SpeechRecognizer cleanly BEFORE TTS starts to prevent mic/TTS audio conflict
@@ -391,10 +397,14 @@ class MainActivity : ComponentActivity() {
                     },
                     onFinished = {
                         runOnUiThread {
-                            VoiceForegroundService.updateMode(
-                                if (isPausedByVoice) VoiceSessionMode.PAUSED else VoiceSessionMode.ACTIVE_LISTENING
-                            )
-                            scheduleAutoListeningRestart(250L)
+                            if (resumeListening && !isSessionEnded) {
+                                VoiceForegroundService.updateMode(
+                                    if (isPausedByVoice) VoiceSessionMode.PAUSED else VoiceSessionMode.ACTIVE_LISTENING
+                                )
+                                scheduleAutoListeningRestart(250L)
+                            } else {
+                                VoiceForegroundService.updateMode(VoiceSessionMode.PAUSED)
+                            }
                         }
                     }
                 )
@@ -457,7 +467,11 @@ class MainActivity : ComponentActivity() {
                     "local_instant_reply" -> {
                         AutomationStepResult("Instant", true, args["reply"] ?: "जी बोलिए।")
                     }
-                    else -> AutomationStepResult(toolName, true, "हो गया।")
+                    else -> AutomationStepResult(
+                        toolName,
+                        false,
+                        "यह action अभी इस Android build में उपलब्ध नहीं है; कोई device action execute नहीं किया गया।"
+                    )
                 }
             }
 
@@ -592,15 +606,28 @@ class MainActivity : ComponentActivity() {
                         interruptAndRelisten()
                         return
                     }
-                    WakeCommandResult.END_SESSION, WakeCommandResult.ENTER_STANDBY -> {
+                    WakeCommandResult.END_SESSION -> {
+                        isSessionEnded = true
                         isPausedByVoice = true
                         activeVoiceJob?.cancel()
                         femaleVoice.stopImmediately()
                         stopInActivityRecognizer()
-                        speakAndContinue("ठीक है, मैं सुनना रोक रही हूँ। वापस शुरू करने के लिए 'Jarvis suno' बोलें।")
+                        speakAndContinue(
+                            "ठीक है, JARVIS session बंद कर रही हूँ। दोबारा शुरू करने के लिए app खोलें।",
+                            resumeListening = false
+                        )
+                        return
+                    }
+                    WakeCommandResult.ENTER_STANDBY -> {
+                        isPausedByVoice = true
+                        activeVoiceJob?.cancel()
+                        femaleVoice.stopImmediately()
+                        stopInActivityRecognizer()
+                        speakAndContinue("ठीक है, standby में जा रही हूँ। 'Jarvis suno' बोलकर वापस बुलाएँ।")
                         return
                     }
                     WakeCommandResult.ACTIVATE_LISTENING -> {
+                        isSessionEnded = false
                         isPausedByVoice = false
                         if (remainder.isBlank()) {
                             speakAndContinue("जी, बोलिए।")
