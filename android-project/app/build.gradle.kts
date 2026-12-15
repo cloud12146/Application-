@@ -29,7 +29,7 @@ android {
         buildConfigField(
             "String",
             "JARVIS_PROXY_BASE_URL",
-            "\"https://ais-pre-42v2fyufavcth7w7y3z4fx-866678119202.asia-southeast1.run.app\""
+            "\"https://ais-dev-42v2fyufavcth7w7y3z4fx-866678119202.asia-southeast1.run.app\""
         )
     }
 
