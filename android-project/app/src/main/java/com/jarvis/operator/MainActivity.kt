@@ -36,6 +36,7 @@ import com.jarvis.operator.operator.CrossAppAutomationEngine
 import com.jarvis.operator.operator.DeviceHardwareOperator
 import com.jarvis.operator.operator.LocalFastCommandRouter
 import com.jarvis.operator.operator.MessageOperator
+import com.jarvis.operator.operator.DeliveryEvidenceState
 import com.jarvis.operator.operator.VoiceConfirmDecision
 import com.jarvis.operator.safety.SafetyAssessment
 import com.jarvis.operator.safety.SafetyPolicyEngine
@@ -453,7 +454,9 @@ class MainActivity : ComponentActivity() {
                         )
                         pendingRecipient = null
                         lastActiveSender = msgRes.recipient?.displayName
-                        AutomationStepResult("WhatsApp", true, msgRes.evidence)
+                        val actionCompleted = msgRes.state == DeliveryEvidenceState.SENT_VERIFIED_BY_NOTIFICATION_REPLY ||
+                            msgRes.state == DeliveryEvidenceState.OPENED_PREFILLED_FOR_USER_CONFIRMATION
+                        AutomationStepResult("WhatsApp", actionCompleted, msgRes.evidence)
                     }
                     "open_application" -> {
                         val target = appEngine.searchApps(args["appQuery"] ?: "").firstOrNull()
