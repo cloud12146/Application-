@@ -45,6 +45,17 @@
   }
 }
 
+@keyframes siri-edge-pulse {
+  0%, 100% {
+    opacity: 0.72;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.015);
+  }
+}
+
 .animate-orb-breathe {
   animation: orb-breathe 3.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
@@ -53,9 +64,14 @@
   animation: orb-spin-slow 14s linear infinite;
 }
 
+.animate-siri-edge {
+  animation: siri-edge-pulse 3.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-orb-breathe,
-  .animate-orb-spin {
+  .animate-orb-spin,
+  .animate-siri-edge {
     animation: none;
   }
 }

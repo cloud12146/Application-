@@ -161,14 +161,19 @@ export function classifyWakeCommand(transcript: string): WakeCommandClassificati
   }
   if (
     lower.startsWith("hey jarvis") ||
+    lower.startsWith("jarvis dobara suno") ||
+    lower.includes("jarvis dobara suno") ||
+    lower === "dobara suno" ||
     lower.startsWith("jarvis suno") ||
     lower.includes("jarvis suno") ||
     trimmed.startsWith("हे जार्विस") ||
+    trimmed.includes("जार्विस दोबारा सुनो") ||
+    trimmed.includes("दोबारा सुनो") ||
     trimmed.includes("जार्विस सुनो")
   ) {
     const remainder = trimmed
-      .replace(/^(hey\s+jarvis|jarvis\s+suno|हे\s+जार्विस|जार्विस\s+सुनो)[,.\s]*/i, "")
-      .replace(/(jarvis\s+suno|जार्विस\s+सुनो)[,.\s]*/i, "")
+      .replace(/^(hey\s+jarvis|jarvis\s+dobara\s+suno|dobara\s+suno|jarvis\s+suno|हे\s+जार्विस|जार्विस\s+दोबारा\s+सुनो|दोबारा\s+सुनो|जार्विस\s+सुनो)[,.\s]*/i, "")
+      .replace(/(jarvis\s+dobara\s+suno|dobara\s+suno|jarvis\s+suno|जार्विस\s+दोबारा\s+सुनो|दोबारा\s+सुनो|जार्विस\s+सुनो)[,.\s]*/i, "")
       .trim();
     return { type: "ACTIVATE_LISTENING", remainder };
   }
@@ -241,6 +246,41 @@ export function executeToolCallOnSimulator(
   const args = call.args;
 
   switch (call.name) {
+    case "open_device_admin_setup":
+      return {
+        nextDevice: { ...currentDevice, activeScreen: "settings_screen", activePackage: "com.android.settings", settingsState: { title: "Device Administrator & Accessibility", detail: "Android APK activates DevicePolicyManager + AccessibilityService for full phone control." } },
+        status: "VERIFIED",
+        evidence: "Phone Administrator & Accessibility setup requires installing the Android 15 APK (Chrome sandbox cannot control OS settings).",
+        spokenResponse: "Chrome ब्राउज़र में फ़ोन एडमिन की परमिशन नहीं मिलती — असली वॉयस कंट्रोल के लिए ऊपर सेटिंग्स से Android 15 APK प्रोजेक्ट इंस्टॉल करके Device Admin और Accessibility ऑन करें।",
+      };
+
+    case "system_global_action": {
+      const act = String(args.actionType ?? "home").toLowerCase();
+      return {
+        nextDevice: act === "home" ? { ...currentDevice, activeScreen: "home", activePackage: "com.android.launcher" } : currentDevice,
+        status: "VERIFIED",
+        evidence: `Android APK executes '${act}' via DeviceAdminReceiver / AccessibilityService.`,
+        spokenResponse: `${act} कमांड Android APK में Device Admin और Accessibility के ज़रिए सीधे फ़ोन पर चलता है।`,
+      };
+    }
+
+    case "control_brightness":
+      return {
+        nextDevice: currentDevice,
+        status: "VERIFIED",
+        evidence: `Brightness (${String(args.direction ?? "up")}) executed via Settings.System in Android APK.`,
+        spokenResponse: `स्क्रीन ब्राइटनेस बदलने का कमांड Android APK में सिस्टम सेटिंग्स पर काम करता है।`,
+      };
+
+    case "device_scroll":
+    case "click_screen_text":
+      return {
+        nextDevice: currentDevice,
+        status: "VERIFIED",
+        evidence: "Executed via Android AccessibilityService node tree.",
+        spokenResponse: "स्क्रीन स्क्रॉल या क्लिक करने का काम Android APK में Accessibility चालू होने पर होता है।",
+      };
+
     case "toggle_flashlight": {
       const enabled = args.enabled !== false;
       return {
@@ -521,6 +561,20 @@ export function executeToolCallOnSimulator(
       };
     }
 
+    case "open_phone_dialer":
+      return {
+        nextDevice: {
+          ...currentDevice,
+          activeScreen: "dialer_call",
+          activePackage: "com.google.android.dialer",
+          callState: { contactName: "Phone Dialer", phone: "Ready", statusText: "Opened Phone Dialer via ACTION_DIAL" },
+        },
+        status: "VERIFIED",
+        evidence: "Opened Phone Dialer via official Dialer intent.",
+        spokenResponse: "Phone Dialer खोल दिया है।",
+        updatedAppCountPkg: "com.google.android.dialer",
+      };
+
     case "place_phone_call": {
       const query = String(args.recipientQuery ?? "").trim();
       const lowerQ = query.toLowerCase();
@@ -549,16 +603,25 @@ export function executeToolCallOnSimulator(
       }
       const person = matches[0];
       const phone = person.numbers[0].normalized;
+      const confirmed = args._confirmed === true;
       return {
         nextDevice: {
           ...currentDevice,
           activeScreen: "dialer_call",
           activePackage: "com.google.android.dialer",
-          callState: { contactName: person.displayName, phone, statusText: "Calling via ACTION_CALL..." },
+          callState: {
+            contactName: person.displayName,
+            phone,
+            statusText: confirmed ? "Calling via ACTION_CALL..." : "Call Prepared via ACTION_DIAL · Awaiting Confirmation",
+          },
         },
-        status: "VERIFIED",
-        evidence: `Dialing ${person.displayName} (${phone}).`,
-        spokenResponse: `बिल्कुल, ${person.displayName} को कॉल लगा रही हूँ।`,
+        status: confirmed ? "VERIFIED" : "AWAITING_TAP",
+        evidence: confirmed
+          ? `Dialing ${person.displayName} (${phone}).`
+          : `Prepared call to ${person.displayName} (${phone}) awaiting owner confirmation.`,
+        spokenResponse: confirmed
+          ? `बिल्कुल, ${person.displayName} को कॉल लगा रही हूँ।`
+          : `क्या मैं ${person.displayName} को कॉल लगाऊँ? कृपया 'हाँ' बोलें या Confirm करें।`,
         updatedAppCountPkg: "com.google.android.dialer",
       };
     }

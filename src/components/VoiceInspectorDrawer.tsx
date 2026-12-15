@@ -1,5 +1,5 @@
 import React from "react";
-import { RefreshCw, X } from "lucide-react";
+import { Download, RefreshCw, ScanText, X } from "lucide-react";
 import {
   DrawerSection,
   HealthStatus,
@@ -56,6 +56,7 @@ interface VoiceInspectorDrawerProps {
   probingVoice: boolean;
   onRunVoiceProbe: () => void;
   lastLatency: { route: "local" | "gemini"; responseMs: number; firstAudioMs: number | null; model?: string } | null;
+  onTriggerOcr?: () => void;
 }
 
 /**
@@ -101,6 +102,7 @@ export const VoiceInspectorDrawer: React.FC<VoiceInspectorDrawerProps> = ({
   probingVoice,
   onRunVoiceProbe,
   lastLatency,
+  onTriggerOcr,
 }) => {
   if (section === "none") return null;
 
@@ -134,14 +136,34 @@ export const VoiceInspectorDrawer: React.FC<VoiceInspectorDrawerProps> = ({
               </button>
             ))}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Inspector"
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onTriggerOcr && (
+              <button
+                type="button"
+                onClick={onTriggerOcr}
+                className="px-2.5 min-h-[36px] text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <ScanText className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Scan OCR</span>
+              </button>
+            )}
+            <a
+              href="/api/android-project/download"
+              download="jarvis-ai-android15-cph2467.zip"
+              className="px-2.5 min-h-[36px] text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-500 text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Android ZIP</span>
+            </a>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Inspector"
+              className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-5">

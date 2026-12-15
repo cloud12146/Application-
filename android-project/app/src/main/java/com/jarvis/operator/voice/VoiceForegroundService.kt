@@ -74,9 +74,6 @@ class VoiceForegroundService : Service() {
             ACTION_START_WAKE -> {
                 serviceRunning = true
                 startForeground(NOTIFICATION_ID, buildNotification("JARVIS Listening — Say \"Jarvis so jao\" to pause"))
-                if (_sessionMode.value != VoiceSessionMode.PAUSED) {
-                    _sessionMode.value = VoiceSessionMode.ACTIVE_LISTENING
-                }
                 startContinuousRecognizer()
             }
             ACTION_PAUSE_LISTENING -> {
@@ -107,7 +104,11 @@ class VoiceForegroundService : Service() {
 
         val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
         recognizer.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onReadyForSpeech(params: Bundle?) {
+                if (serviceRunning && _sessionMode.value != VoiceSessionMode.PAUSED) {
+                    _sessionMode.value = VoiceSessionMode.ACTIVE_LISTENING
+                }
+            }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {
                 if (_sessionMode.value == VoiceSessionMode.ACTIVE_LISTENING) {
@@ -207,7 +208,7 @@ class VoiceForegroundService : Service() {
 
         var onTranscriptCallback: ((String) -> Unit)? = null
 
-        private val _sessionMode = MutableStateFlow(VoiceSessionMode.ACTIVE_LISTENING)
+        private val _sessionMode = MutableStateFlow(VoiceSessionMode.PAUSED)
         val sessionMode: StateFlow<VoiceSessionMode> = _sessionMode.asStateFlow()
 
         private val _audioRms = MutableStateFlow(0f)
@@ -251,13 +252,16 @@ class VoiceForegroundService : Service() {
                     WakeCommandResult.ENTER_STANDBY to ""
 
                 normalized.startsWith("hey jarvis") ||
+                    normalized.startsWith("jarvis dobara suno") ||
+                    normalized.contains("jarvis dobara suno") ||
+                    normalized == "dobara suno" ||
                     normalized.startsWith("jarvis suno") ||
                     normalized.contains("jarvis suno") ||
                     trimmed.startsWith("हे जार्विस") ||
-                    trimmed.contains("जार्विस सुनो") -> {
+                    trimmed.includesAny("जार्विस दोबारा सुनो", "दोबारा सुनो", "जार्विस सुनो") -> {
                     val remainder = trimmed
-                        .replace(Regex("^(hey\\s+jarvis|jarvis\\s+suno|हे\\s+जार्विस|जार्विस\\s+सुनो)[,.\\s]*", RegexOption.IGNORE_CASE), "")
-                        .replace(Regex("(jarvis\\s+suno|जार्विस\\s+सुनो)[,.\\s]*", RegexOption.IGNORE_CASE), "")
+                        .replace(Regex("^(hey\\s+jarvis|jarvis\\s+dobara\\s+suno|dobara\\s+suno|jarvis\\s+suno|हे\\s+जार्विस|जार्विस\\s+दोबारा\\s+सुनो|दोबारा\\s+सुनो|जार्विस\\s+सुनो)[,.\\s]*", RegexOption.IGNORE_CASE), "")
+                        .replace(Regex("(jarvis\\s+dobara\\s+suno|dobara\\s+suno|jarvis\\s+suno|जार्विस\\s+दोबारा\\s+सुनो|दोबारा\\s+सुनो|जार्विस\\s+सुनो)[,.\\s]*", RegexOption.IGNORE_CASE), "")
                         .trim()
                     WakeCommandResult.ACTIVATE_LISTENING to remainder
                 }

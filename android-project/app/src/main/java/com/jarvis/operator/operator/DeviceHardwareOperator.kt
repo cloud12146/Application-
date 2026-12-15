@@ -129,4 +129,103 @@ class DeviceHardwareOperator(
             AutomationStepResult("Prepare SMS", false, it.localizedMessage ?: "No SMS app available")
         }
     }
+
+    fun performSystemAction(actionType: String): AutomationStepResult {
+        val normalized = actionType.lowercase()
+        if (normalized == "lock_screen") {
+            if (com.jarvis.operator.admin.JarvisDeviceAdminReceiver.lockPhoneScreen(context)) {
+                return AutomationStepResult("Lock Screen", true, "फ़ोन लॉक कर दिया है।")
+            }
+            val a11yLocked = com.jarvis.operator.accessibility.JarvisAccessibilityService.instance
+                ?.performSystemNavigation("lock_screen") == true
+            if (a11yLocked) {
+                return AutomationStepResult("Lock Screen", true, "फ़ोन लॉक कर दिया है।")
+            }
+            return AutomationStepResult(
+                "Lock Screen",
+                false,
+                "फ़ोन लॉक करने के लिए Settings में JARVIS Phone Administrator या Accessibility चालू करें।"
+            )
+        }
+
+        val a11y = com.jarvis.operator.accessibility.JarvisAccessibilityService.instance
+            ?: return AutomationStepResult(
+                "System Control",
+                false,
+                "इसके लिए Android Accessibility Settings में JARVIS Screen Operator चालू करें।"
+            )
+
+        val ok = a11y.performSystemNavigation(normalized)
+        val label = when (normalized) {
+            "home" -> "होम स्क्रीन खोल दी है।"
+            "back" -> "पीछे कर दिया है।"
+            "recents" -> "रीसेंट ऐप्स खोल दिए हैं।"
+            "notifications" -> "नोटिफिकेशन पैनल खोल दिया है।"
+            "quick_settings" -> "क्विक सेटिंग्स खोल दी हैं।"
+            "screenshot" -> "स्क्रीनशॉट ले लिया है।"
+            "power_dialog" -> "पावर मेनू खोल दिया है।"
+            else -> "सिस्टम कमांड पूरा हो गया है।"
+        }
+        return if (ok) {
+            AutomationStepResult("System Navigation", true, label)
+        } else {
+            AutomationStepResult("System Navigation", false, "सिस्टम एक्शन अभी उपलब्ध नहीं हो पाया।")
+        }
+    }
+
+    fun controlBrightness(direction: String): AutomationStepResult {
+        if (!Settings.System.canWrite(context)) {
+            val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
+                data = Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(intent) }
+            return AutomationStepResult(
+                "Brightness",
+                false,
+                "ब्राइटनेस बदलने के लिए कृपया Modify System Settings की अनुमति ऑन करें।"
+            )
+        }
+        return runCatching {
+            Settings.System.putInt(
+                context.contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+            )
+            val current = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+            val target = when (direction.lowercase()) {
+                "max", "full" -> 255
+                "min", "low" -> 25
+                "down" -> (current - 55).coerceIn(20, 255)
+                else -> (current + 55).coerceIn(20, 255)
+            }
+            Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, target)
+            val pct = Math.round(target * 100f / 255f)
+            AutomationStepResult("Brightness", true, "स्क्रीन ब्राइटनेस $pct प्रतिशत कर दी है।")
+        }.getOrElse {
+            AutomationStepResult("Brightness", false, it.localizedMessage ?: "Brightness change error")
+        }
+    }
+
+    fun scrollScreen(direction: String): AutomationStepResult {
+        val a11y = com.jarvis.operator.accessibility.JarvisAccessibilityService.instance
+            ?: return AutomationStepResult("Scroll", false, "स्क्रीन स्क्रॉल करने के लिए JARVIS Accessibility ऑन करें।")
+        val ok = if (direction.lowercase() == "up") a11y.scrollBackward() else a11y.scrollForward()
+        return if (ok) {
+            AutomationStepResult("Scroll", true, if (direction.lowercase() == "up") "ऊपर स्क्रॉल कर दिया है।" else "नीचे स्क्रॉल कर दिया है।")
+        } else {
+            AutomationStepResult("Scroll", false, "इस स्क्रीन पर स्क्रॉल नहीं हो पाया।")
+        }
+    }
+
+    fun clickScreenLabel(labelQuery: String): AutomationStepResult {
+        val a11y = com.jarvis.operator.accessibility.JarvisAccessibilityService.instance
+            ?: return AutomationStepResult("Screen Click", false, "बटन क्लिक करने के लिए JARVIS Accessibility ऑन करें।")
+        val ok = a11y.findAndClickByLabelOrId(labelQuery)
+        return if (ok) {
+            AutomationStepResult("Screen Click", true, "$labelQuery पर क्लिक कर दिया है।")
+        } else {
+            AutomationStepResult("Screen Click", false, "स्क्रीन पर $labelQuery बटन नहीं मिला।")
+        }
+    }
 }

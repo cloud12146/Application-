@@ -9,9 +9,9 @@
 export type VoiceOptionId = "auto" | "Zephyr" | "Kore" | "offline";
 
 export const VOICE_OPTIONS: { id: VoiceOptionId; label: string }[] = [
-  { id: "auto", label: "Auto · Best Tested for Hindi & Hinglish (Neural)" },
+  { id: "auto", label: "Auto · Siri-Style Crisp Female (Kore Neural)" },
+  { id: "Kore", label: "Kore · Crisp Poised Siri-Style Female (Neural)" },
   { id: "Zephyr", label: "Zephyr · Warm Natural Indian Female (Neural)" },
-  { id: "Kore", label: "Kore · Clear Professional Female (Neural)" },
   { id: "offline", label: "Device Offline Female (hi-IN / en-IN)" },
 ];
 
@@ -101,13 +101,14 @@ function scoreFemaleIndianVoice(voice: SpeechSynthesisVoice, preferHindi: boolea
   if (lang.endsWith("-in")) score += 30;
 
   const femaleHints = [
-    "female", "swara", "lekha", "heera", "neerja", "aditi",
-    "raveena", "kanya", "google हिन्दी", "veena", "samantha", "aria", "jenny",
+    "lekha", "samantha", "swara", "neerja", "google हिन्दी", "google hindi",
+    "heera", "aditi", "raveena", "veena", "kanya", "aria", "jenny", "female", "siri",
   ];
-  if (femaleHints.some((hint) => name.includes(hint))) score += 60;
+  const matchedIdx = femaleHints.findIndex((hint) => name.includes(hint));
+  if (matchedIdx !== -1) score += 90 - matchedIdx * 2;
 
   const maleHints = ["male", "prabhat", "madhur", "rishi", "daniel", "alex", "david"];
-  if (maleHints.some((hint) => name.includes(hint))) score -= 70;
+  if (maleHints.some((hint) => name.includes(hint))) score -= 90;
 
   return score;
 }
@@ -167,8 +168,8 @@ function speakOfflineFallback(
   } else {
     utterance.lang = hasDevanagari ? "hi-IN" : "en-IN";
   }
-  utterance.rate = Math.min(1.35, Math.max(0.8, rate));
-  utterance.pitch = Math.min(1.18, Math.max(0.9, pitch));
+  utterance.rate = Math.min(1.35, Math.max(0.85, rate * 1.02));
+  utterance.pitch = Math.min(1.18, Math.max(0.95, pitch * 1.04));
   utterance.onstart = () => {
     if (epoch === speechEpoch) onStart();
   };
@@ -202,7 +203,7 @@ async function fetchNeuralSentenceAudio(
     return null;
   }
   const timeoutController = new AbortController();
-  const timer = window.setTimeout(() => timeoutController.abort(), 2200);
+  const timer = window.setTimeout(() => timeoutController.abort(), 6500);
   const onParentAbort = () => timeoutController.abort();
   signal.addEventListener("abort", onParentAbort, { once: true });
 
@@ -216,8 +217,8 @@ async function fetchNeuralSentenceAudio(
         voiceName: voiceOption,
       }),
     });
-    if (resp.status === 429 || resp.status === 503) {
-      neuralTtsCooldownUntil = Date.now() + 10 * 60 * 1000;
+    if (resp.status === 429) {
+      neuralTtsCooldownUntil = Date.now() + 5 * 60 * 1000;
       return null;
     }
     if (!resp.ok) return null;
@@ -235,9 +236,6 @@ async function fetchNeuralSentenceAudio(
       serverLatencyMs: data.latencyMs,
     };
   } catch {
-    if (!signal.aborted) {
-      neuralTtsCooldownUntil = Date.now() + 2 * 60 * 1000;
-    }
     return null;
   } finally {
     window.clearTimeout(timer);

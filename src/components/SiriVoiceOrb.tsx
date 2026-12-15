@@ -7,33 +7,11 @@ interface SiriVoiceOrbProps {
   darkMode: boolean;
 }
 
-interface Particle {
-  angle: number;
-  orbit: number;
-  speed: number;
-  radius: number;
-  hueIndex: number;
-}
-
-const PARTICLES: Particle[] = Array.from({ length: 18 }, (_, i) => ({
-  angle: (i / 18) * Math.PI * 2,
-  orbit: 1.06 + (i % 4) * 0.11,
-  speed: (i % 2 === 0 ? 1 : -1) * (0.005 + (i % 5) * 0.0022),
-  radius: 1.3 + (i % 3) * 0.65,
-  hueIndex: i % 4,
-}));
-
-const PARTICLE_COLORS = [
-  "rgba(56, 189, 248, 0.78)", // cyan
-  "rgba(139, 92, 246, 0.75)", // violet
-  "rgba(59, 130, 246, 0.78)", // blue
-  "rgba(232, 121, 249, 0.68)", // subtle magenta
-];
-
 /**
- * Siri-Inspired Glassmorphic AI Voice Orb (Purely Hands-Free, Non-Interactive Visual)
- * - Synchronized with real microphone RMS (listening) and real TTS output RMS (speaking)
- * - Distinct animations for listening, thinking, speaking, interrupted, paused, and permission_required
+ * Apple Siri-Inspired Luminous Multi-Ribbon Plasma Sphere (Purely Hands-Free Visual)
+ * - Soft feathered outer aura with zero harsh borders
+ * - Overlapping additive iridescent ribbons & organic wave rings synchronized with real audio RMS
+ * - Reacts fluidly across listening, thinking, speaking, interrupted, paused, and permission_required states
  */
 export const SiriVoiceOrb: React.FC<SiriVoiceOrbProps> = ({
   orbState,
@@ -56,8 +34,8 @@ export const SiriVoiceOrb: React.FC<SiriVoiceOrbProps> = ({
     let smoothedLevel = 0;
 
     const render = () => {
-      const dpr = window.devicePixelRatio || 1;
-      const size = 300;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const size = 320;
       if (canvas.width !== size * dpr) {
         canvas.width = size * dpr;
         canvas.height = size * dpr;
@@ -68,174 +46,206 @@ export const SiriVoiceOrb: React.FC<SiriVoiceOrbProps> = ({
       ctx.clearRect(0, 0, size, size);
 
       const { orbState: current, audioLevel: rawLevel, darkMode: isDark } = stateRef.current;
-      smoothedLevel += (rawLevel - smoothedLevel) * 0.28;
+      smoothedLevel += (rawLevel - smoothedLevel) * 0.24;
 
       if (!prefersReduced) {
         const speed =
           current === "thinking"
-            ? 0.078
+            ? 0.068
             : current === "listening" || current === "speaking"
-              ? 0.048
+              ? 0.052
               : current === "interrupted"
-                ? 0.11
-                : 0.014;
+                ? 0.1
+                : 0.015;
         phase += speed;
       }
 
       const cx = size / 2;
       const cy = size / 2;
 
-      const reactivity =
+      const energy =
         current === "listening" || current === "speaking"
-          ? smoothedLevel * 0.28
+          ? 0.22 + smoothedLevel * 0.95
           : current === "thinking"
-            ? 0.05
+            ? 0.42
             : current === "interrupted"
-              ? -0.06
-              : 0;
+              ? 0.16
+              : 0.08;
 
-      const breath = prefersReduced ? 0 : Math.sin(phase) * (current === "paused" ? 0.018 : 0.032);
-      const baseRadius = 78 * (1 + breath + reactivity);
+      const breath = prefersReduced ? 0 : Math.sin(phase * 0.9) * (current === "paused" ? 0.02 : 0.036);
+      const baseRadius = 74 * (1 + breath + (current === "listening" || current === "speaking" ? smoothedLevel * 0.22 : 0));
 
-      const halo = ctx.createRadialGradient(cx, cy, baseRadius * 0.35, cx, cy, baseRadius * 1.92);
+      // 1. Wide diffused outer Siri aurora (soft feathering into obsidian/pearlescent canvas)
+      const outerHalo = ctx.createRadialGradient(cx, cy, baseRadius * 0.2, cx, cy, baseRadius * 2.05);
       if (current === "interrupted") {
-        halo.addColorStop(0, "rgba(244, 63, 94, 0.38)");
-        halo.addColorStop(0.5, "rgba(139, 92, 246, 0.22)");
-        halo.addColorStop(1, "rgba(37, 99, 235, 0)");
+        outerHalo.addColorStop(0, "rgba(244, 63, 94, 0.36)");
+        outerHalo.addColorStop(0.45, "rgba(168, 85, 247, 0.18)");
+        outerHalo.addColorStop(1, "rgba(0, 0, 0, 0)");
       } else if (current === "permission_required") {
-        halo.addColorStop(0, "rgba(245, 158, 11, 0.35)");
-        halo.addColorStop(0.6, "rgba(245, 158, 11, 0.12)");
-        halo.addColorStop(1, "rgba(245, 158, 11, 0)");
+        outerHalo.addColorStop(0, "rgba(245, 158, 11, 0.32)");
+        outerHalo.addColorStop(0.5, "rgba(245, 158, 11, 0.10)");
+        outerHalo.addColorStop(1, "rgba(0, 0, 0, 0)");
       } else if (current === "paused") {
-        halo.addColorStop(0, "rgba(59, 130, 246, 0.22)");
-        halo.addColorStop(0.55, "rgba(124, 58, 237, 0.14)");
-        halo.addColorStop(1, "rgba(37, 99, 235, 0)");
+        outerHalo.addColorStop(0, isDark ? "rgba(56, 189, 248, 0.22)" : "rgba(59, 130, 246, 0.18)");
+        outerHalo.addColorStop(0.5, isDark ? "rgba(139, 92, 246, 0.12)" : "rgba(139, 92, 246, 0.09)");
+        outerHalo.addColorStop(1, "rgba(0, 0, 0, 0)");
       } else {
-        halo.addColorStop(0, isDark ? "rgba(34, 211, 238, 0.44)" : "rgba(59, 130, 246, 0.32)");
-        halo.addColorStop(0.42, isDark ? "rgba(124, 58, 237, 0.28)" : "rgba(139, 92, 246, 0.22)");
-        halo.addColorStop(0.72, "rgba(219, 39, 119, 0.12)");
-        halo.addColorStop(1, "rgba(37, 99, 235, 0)");
+        outerHalo.addColorStop(0, isDark ? "rgba(56, 189, 248, 0.45)" : "rgba(56, 189, 248, 0.32)");
+        outerHalo.addColorStop(0.38, isDark ? "rgba(139, 92, 246, 0.30)" : "rgba(139, 92, 246, 0.22)");
+        outerHalo.addColorStop(0.68, isDark ? "rgba(236, 72, 153, 0.16)" : "rgba(236, 72, 153, 0.10)");
+        outerHalo.addColorStop(1, "rgba(0, 0, 0, 0)");
       }
-      ctx.fillStyle = halo;
+      ctx.fillStyle = outerHalo;
       ctx.beginPath();
-      ctx.arc(cx, cy, baseRadius * 1.92, 0, Math.PI * 2);
+      ctx.arc(cx, cy, baseRadius * 2.05, 0, Math.PI * 2);
       ctx.fill();
 
-      // Dynamic orbital particles around the Orb
-      if (!prefersReduced && current !== "permission_required") {
-        const speedBoost =
-          current === "thinking" ? 2.8 : current === "listening" || current === "speaking" ? 1.8 : 0.45;
-        for (const p of PARTICLES) {
-          const theta = p.angle + phase * p.speed * 18 * speedBoost;
-          const dist = baseRadius * (p.orbit + smoothedLevel * 0.18);
-          const px = cx + Math.cos(theta) * dist;
-          const py = cy + Math.sin(theta) * dist;
-          ctx.fillStyle = PARTICLE_COLORS[p.hueIndex];
-          ctx.beginPath();
-          ctx.arc(px, py, p.radius, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
+      // 2. Smooth organic closed Siri wave ribbons wrapping the sphere perimeter
+      if (current !== "permission_required") {
+        const ribbonConfigs = [
+          {
+            color: current === "interrupted" ? "rgba(244, 63, 94, 0.55)" : "rgba(34, 211, 238, 0.52)",
+            freq: 3,
+            speed: 1.3,
+            phaseOffset: 0,
+            ampBase: 4.5,
+            width: 2.2,
+          },
+          {
+            color: "rgba(167, 139, 250, 0.50)",
+            freq: 4,
+            speed: -1.1,
+            phaseOffset: 2.1,
+            ampBase: 4.0,
+            width: 2.0,
+          },
+          {
+            color: current === "speaking" ? "rgba(244, 114, 182, 0.56)" : "rgba(96, 165, 250, 0.44)",
+            freq: 2,
+            speed: 0.85,
+            phaseOffset: 4.2,
+            ampBase: 5.0,
+            width: 1.8,
+          },
+        ];
 
-      // Reactive sound-wave ring (driven by real mic RMS or real TTS audio RMS)
-      if (current === "listening" || current === "speaking" || current === "thinking") {
-        const barCount = 56;
-        for (let i = 0; i < barCount; i++) {
-          const angle = (i / barCount) * Math.PI * 2 + phase * 0.42;
-          const ripple =
-            current === "thinking"
-              ? 4 + 8 * Math.abs(Math.sin(angle * 4 - phase * 2.4))
-              : 3 + (4 + smoothedLevel * 28) * Math.abs(Math.sin(angle * 3 + phase * 1.8));
-          const r1 = baseRadius + 9;
-          const r2 = r1 + ripple;
-          ctx.strokeStyle =
-            current === "thinking"
-              ? "rgba(167, 139, 250, 0.78)"
-              : current === "speaking"
-                ? "rgba(232, 121, 249, 0.75)"
-                : "rgba(34, 211, 238, 0.78)";
-          ctx.lineWidth = 2.1;
-          ctx.lineCap = "round";
+        ctx.save();
+        if (isDark) {
+          ctx.globalCompositeOperation = "lighter";
+        }
+        for (const r of ribbonConfigs) {
+          const steps = 96;
           ctx.beginPath();
-          ctx.moveTo(cx + Math.cos(angle) * r1, cy + Math.sin(angle) * r1);
-          ctx.lineTo(cx + Math.cos(angle) * r2, cy + Math.sin(angle) * r2);
+          for (let i = 0; i <= steps; i++) {
+            const theta = (i / steps) * Math.PI * 2;
+            const wave =
+              Math.sin(theta * r.freq + phase * r.speed + r.phaseOffset) *
+              (r.ampBase + energy * 11) +
+              Math.cos(theta * (r.freq + 1) - phase * 0.7) * (energy * 4);
+            const radius = baseRadius * 1.03 + wave * 0.45;
+            const x = cx + Math.cos(theta) * radius;
+            const y = cy + Math.sin(theta) * radius;
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.closePath();
+          ctx.strokeStyle = r.color;
+          ctx.lineWidth = r.width;
           ctx.stroke();
         }
+        ctx.restore();
       }
 
-      // Clipped Glass Sphere Core
+      // 3. Clipped Siri Plasma Core (layered translucent iridescent overlapping energy petals)
       ctx.save();
       ctx.beginPath();
       ctx.arc(cx, cy, baseRadius, 0, Math.PI * 2);
       ctx.clip();
 
-      const coreGrad = ctx.createLinearGradient(
-        cx - baseRadius,
-        cy - baseRadius,
-        cx + baseRadius,
-        cy + baseRadius
+      // Deep luminous backing
+      const baseSphere = ctx.createRadialGradient(
+        cx - baseRadius * 0.25,
+        cy - baseRadius * 0.25,
+        baseRadius * 0.1,
+        cx,
+        cy,
+        baseRadius
       );
-      if (current === "interrupted") {
-        coreGrad.addColorStop(0, "#7C3AED");
-        coreGrad.addColorStop(0.55, "#DB2777");
-        coreGrad.addColorStop(1, "#2563EB");
-      } else if (current === "permission_required") {
-        coreGrad.addColorStop(0, "#B45309");
-        coreGrad.addColorStop(0.55, "#D97706");
-        coreGrad.addColorStop(1, "#1E293B");
+      if (current === "permission_required") {
+        baseSphere.addColorStop(0, "#D97706");
+        baseSphere.addColorStop(0.65, "#92400E");
+        baseSphere.addColorStop(1, "#0F172A");
+      } else if (current === "interrupted") {
+        baseSphere.addColorStop(0, "#9D174D");
+        baseSphere.addColorStop(0.65, "#5B21B6");
+        baseSphere.addColorStop(1, "#0F172A");
       } else {
-        coreGrad.addColorStop(0, "#1D4ED8");
-        coreGrad.addColorStop(0.36, "#6D28D9");
-        coreGrad.addColorStop(0.72, "#0891B2");
-        coreGrad.addColorStop(1, "#C026D3");
+        baseSphere.addColorStop(0, isDark ? "#0B1633" : "#1E3A8A");
+        baseSphere.addColorStop(0.55, isDark ? "#12103A" : "#312E81");
+        baseSphere.addColorStop(1, isDark ? "#050714" : "#1E1B4B");
       }
-      ctx.fillStyle = coreGrad;
+      ctx.fillStyle = baseSphere;
       ctx.fillRect(cx - baseRadius, cy - baseRadius, baseRadius * 2, baseRadius * 2);
 
-      const waveConfigs = [
-        { color: "rgba(34, 211, 238, 0.62)", scale: 0.78, speedMult: 1.0, offset: 0 },
-        { color: "rgba(167, 139, 250, 0.58)", scale: 0.74, speedMult: -1.35, offset: 2.1 },
-        { color: "rgba(244, 114, 182, 0.44)", scale: 0.68, speedMult: 1.7, offset: 4.2 },
-        { color: "rgba(96, 165, 250, 0.55)", scale: 0.72, speedMult: -0.9, offset: 1.1 },
+      // Additive multi-ribbon plasma lobes swirling organically inside sphere
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+
+      const lobes = [
+        { c1: "rgba(34, 211, 238, 0.85)", c2: "rgba(34, 211, 238, 0)", rx: 0.72, ry: 0.44, speed: 1.0, offset: 0 },
+        { c1: "rgba(139, 92, 246, 0.82)", c2: "rgba(139, 92, 246, 0)", rx: 0.68, ry: 0.42, speed: -1.15, offset: 1.4 },
+        { c1: "rgba(236, 72, 153, 0.72)", c2: "rgba(236, 72, 153, 0)", rx: 0.64, ry: 0.40, speed: 0.8, offset: 2.8 },
+        { c1: "rgba(59, 130, 246, 0.80)", c2: "rgba(59, 130, 246, 0)", rx: 0.75, ry: 0.48, speed: -0.7, offset: 4.1 },
+        { c1: "rgba(45, 212, 191, 0.66)", c2: "rgba(45, 212, 191, 0)", rx: 0.60, ry: 0.36, speed: 1.4, offset: 5.2 },
       ];
-      for (const w of waveConfigs) {
-        const a = phase * w.speedMult + w.offset;
-        const dist = baseRadius * (0.3 + smoothedLevel * 0.16);
-        const bx = cx + Math.cos(a) * dist;
-        const by = cy + Math.sin(a * 1.15) * dist * 0.85;
-        const blob = ctx.createRadialGradient(bx, by, 4, bx, by, baseRadius * w.scale);
-        blob.addColorStop(0, w.color);
-        blob.addColorStop(1, "rgba(15, 23, 42, 0)");
-        ctx.fillStyle = blob;
+
+      for (const lobe of lobes) {
+        const angle = phase * lobe.speed + lobe.offset;
+        const shift = baseRadius * (0.24 + energy * 0.22);
+        const lx = cx + Math.cos(angle) * shift * 0.7;
+        const ly = cy + Math.sin(angle * 1.1) * shift * 0.7;
+
+        ctx.save();
+        ctx.translate(lx, ly);
+        ctx.rotate(angle * 0.85);
+        ctx.scale(1, lobe.ry / lobe.rx);
+
+        const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, baseRadius * lobe.rx);
+        grad.addColorStop(0, lobe.c1);
+        grad.addColorStop(0.55, lobe.c1.replace(/0\.[0-9]+\)/, "0.28)"));
+        grad.addColorStop(1, lobe.c2);
+
+        ctx.fillStyle = grad;
         ctx.beginPath();
-        ctx.arc(bx, by, baseRadius * w.scale, 0, Math.PI * 2);
+        ctx.arc(0, 0, baseRadius * lobe.rx, 0, Math.PI * 2);
         ctx.fill();
+        ctx.restore();
       }
 
-      const spec = ctx.createRadialGradient(
-        cx - baseRadius * 0.34,
-        cy - baseRadius * 0.38,
-        2,
-        cx - baseRadius * 0.32,
-        cy - baseRadius * 0.35,
-        baseRadius * 0.68
-      );
-      spec.addColorStop(0, "rgba(255, 255, 255, 0.58)");
-      spec.addColorStop(0.45, "rgba(224, 242, 254, 0.18)");
-      spec.addColorStop(1, "rgba(255, 255, 255, 0)");
-      ctx.fillStyle = spec;
+      // Luminous central Siri plasma pinch (white-cyan core hotspot)
+      const pinchRadius = baseRadius * (0.42 + energy * 0.28);
+      const pinch = ctx.createRadialGradient(cx, cy, 1, cx, cy, pinchRadius);
+      pinch.addColorStop(0, current === "paused" ? "rgba(224, 242, 254, 0.42)" : "rgba(255, 255, 255, 0.78)");
+      pinch.addColorStop(0.4, "rgba(165, 243, 252, 0.32)");
+      pinch.addColorStop(1, "rgba(255, 255, 255, 0)");
+      ctx.fillStyle = pinch;
       ctx.beginPath();
-      ctx.arc(cx - baseRadius * 0.25, cy - baseRadius * 0.28, baseRadius * 0.7, 0, Math.PI * 2);
+      ctx.arc(cx, cy, pinchRadius, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.restore();
 
-      ctx.strokeStyle = isDark ? "rgba(224, 242, 254, 0.62)" : "rgba(255, 255, 255, 0.85)";
-      ctx.lineWidth = 1.6;
+      // Subtle curved glass rim & top specular highlight
+      const rim = ctx.createRadialGradient(cx, cy, baseRadius * 0.65, cx, cy, baseRadius);
+      rim.addColorStop(0, "rgba(255, 255, 255, 0)");
+      rim.addColorStop(0.88, "rgba(186, 230, 253, 0.14)");
+      rim.addColorStop(1, "rgba(255, 255, 255, 0.38)");
+      ctx.fillStyle = rim;
       ctx.beginPath();
       ctx.arc(cx, cy, baseRadius, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.fill();
 
+      ctx.restore();
       ctx.restore();
       rafId = requestAnimationFrame(render);
     };
@@ -247,10 +257,10 @@ export const SiriVoiceOrb: React.FC<SiriVoiceOrbProps> = ({
   return (
     <div
       role="img"
-      aria-label={`JARVIS Voice Orb: ${orbState}`}
-      className="relative w-[300px] h-[300px] rounded-full flex items-center justify-center select-none pointer-events-none"
+      aria-label={`JARVIS Siri Orb: ${orbState}`}
+      className="relative w-[290px] h-[290px] sm:w-[320px] sm:h-[320px] rounded-full flex items-center justify-center select-none pointer-events-none"
     >
-      <canvas ref={canvasRef} className="w-[300px] h-[300px]" />
+      <canvas ref={canvasRef} className="w-[290px] h-[290px] sm:w-[320px] sm:h-[320px]" />
     </div>
   );
 };

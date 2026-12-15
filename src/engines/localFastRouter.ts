@@ -53,6 +53,22 @@ export function routeLocalFastCommand(
     };
   }
 
+  // Instant bare self-call / open dialer prompt: "mujhe call lagao", "call lagao", "मुझे कॉल लगाओ"
+  if (/^(mujhe|me|myself)?\s*(call\s*(lagao|karo|kijiye)|कॉल\s*(लगाओ|करो|कीजिए))[!.\s]*$/i.test(trimmed)) {
+    return {
+      calls: [{ id: `loc_dial_${Date.now()}`, name: "place_phone_call", args: { recipientQuery: "mujhe" } }],
+      replyText: "",
+    };
+  }
+
+  // Instant bare self-call / open dialer prompt: "mujhe call lagao", "call lagao", "मुझे कॉल लगाओ"
+  if (/^(mujhe|me|myself)?\s*(call\s*(lagao|karo|kijiye)|कॉल\s*(लगाओ|करो|कीजिए))[!.\s]*$/i.test(trimmed)) {
+    return {
+      calls: [{ id: `loc_dial_${Date.now()}`, name: "place_phone_call", args: { recipientQuery: "mujhe" } }],
+      replyText: "",
+    };
+  }
+
   // Defer ambiguous pronouns / multi-step / messaging / calling / OCR / reminder phrases to Gemini
   const deferCues = [
     "message", "msg", "whatsapp par", "sms", "call", "padho", "read",
@@ -113,6 +129,57 @@ export function routeLocalFastCommand(
     }
   }
 
+  // Phone Administrator & System Navigation Controls
+  if (
+    lower.includes("administrator") ||
+    lower.includes("device admin") ||
+    lower.includes("एडमिनिस्ट्रेटर") ||
+    (lower.includes("admin") && (lower.includes("banao") || lower.includes("bana") || lower.includes("ban") || lower.includes("activate")))
+  ) {
+    return {
+      calls: [{ id: `loc_admin_${Date.now()}`, name: "open_device_admin_setup", args: {} }],
+      replyText: "",
+    };
+  }
+  if ((lower.includes("lock") || lower.includes("लॉक")) && (lower.includes("phone") || lower.includes("screen") || lower.includes("फ़ोन") || lower.includes("फोन") || lower === "lock karo")) {
+    return {
+      calls: [{ id: `loc_lock_${Date.now()}`, name: "system_global_action", args: { actionType: "lock_screen" } }],
+      replyText: "",
+    };
+  }
+  if (lower.includes("screenshot") || lower.includes("स्क्रीनशॉट")) {
+    return {
+      calls: [{ id: `loc_ss_${Date.now()}`, name: "system_global_action", args: { actionType: "screenshot" } }],
+      replyText: "",
+    };
+  }
+  if (lower.includes("brightness") || lower.includes("ब्राइटनेस")) {
+    const dir = lower.includes("kam") || lower.includes("down") ? "down" : lower.includes("full") ? "full" : "up";
+    return {
+      calls: [{ id: `loc_br_${Date.now()}`, name: "control_brightness", args: { direction: dir } }],
+      replyText: "",
+    };
+  }
+  if (lower === "back karo" || lower === "go back" || lower.includes("peeche jao") || lower.includes("वापस जाओ") || lower.includes("बैक करो")) {
+    return {
+      calls: [{ id: `loc_back_${Date.now()}`, name: "system_global_action", args: { actionType: "back" } }],
+      replyText: "",
+    };
+  }
+  if (lower.includes("home screen") || lower === "go home" || lower === "home jao" || lower.includes("होम स्क्रीन")) {
+    return {
+      calls: [{ id: `loc_home_${Date.now()}`, name: "system_global_action", args: { actionType: "home" } }],
+      replyText: "",
+    };
+  }
+  if (lower.includes("scroll") || lower.includes("स्क्रॉल")) {
+    const dir = lower.includes("up") || lower.includes("upar") || lower.includes("ऊपर") ? "up" : "down";
+    return {
+      calls: [{ id: `loc_scr_${Date.now()}`, name: "device_scroll", args: { direction: dir } }],
+      replyText: "",
+    };
+  }
+
   // Defer complex utterances after checking hardware shortcuts
   if (deferCues.some((cue) => lower.includes(cue))) {
     return null;
@@ -156,10 +223,16 @@ export function routeLocalFastCommand(
     }
   }
 
-  // Direct open commands: "WhatsApp kholo", "Open Gallery", "Camera kholo", etc.
+  // Direct open commands: "WhatsApp kholo", "Phone kholo", "Open Gallery", "Camera kholo", etc.
   const isOpenVerb =
     lower.includes("kholo") || lower.includes("open") || lower.includes("launch") || lower.includes("chalao") || lower.includes("खोलो");
   if (isOpenVerb) {
+    if (lower.includes("phone") || lower.includes("dialer") || lower.includes("फ़ोन") || lower.includes("फोन")) {
+      return {
+        calls: [{ id: `loc_phone_${Date.now()}`, name: "open_phone_dialer", args: {} }],
+        replyText: "",
+      };
+    }
     if (lower.includes("gallery") || lower.includes("photos") || lower.includes("गैलरी") || lower.includes("फोटो")) {
       return {
         calls: [{ id: `loc_gal_${Date.now()}`, name: "open_gallery", args: { filter: "all" } }],
@@ -208,3 +281,237 @@ export function classifyVoiceConfirmation(transcript: string): "confirm" | "canc
   }
   return null;
 }
+
+const CLIENT_WMO_HINDI: Record<number, string> = {
+  0: "आसमान साफ़",
+  1: "मौसम ज़्यादातर साफ़",
+  2: "हल्के बादल",
+  3: "बादल छाए हुए",
+  45: "कोहरा",
+  51: "हल्की बूंदाबांदी",
+  61: "हल्की बारिश",
+  63: "बारिश",
+  65: "तेज़ बारिश",
+  95: "गरज के साथ बारिश",
+};
+
+function extractClientWorldPlace(command: string): string | null {
+  const cleaned = command
+    .replace(/[?!.।,"']/g, " ")
+    .replace(
+      /\b(jarvis|hey jarvis|aaj|abhi|kal|today|now|live|currently|right now|weather|mausam|temperature|temp|taapman|barish|rain|forecast|climate|time|baje|clock|samay|kya|hua|whats|what's|mein|me|main|in|at|of|from|ke|ki|ka|kaisa|kaisi|kitna|kitni|hai|hoga|hogi|ho rahi|batao|bataiye|tell me|what is|the|please|world|yahan|here|mere|my|city|shehar)\b/gi,
+      " "
+    )
+    .replace(/(आज|अभी|कल|मौसम|तापमान|बारिश|समय|कितने|बजे|में|का|की|के|कैसा|कैसी|कितना|क्या|हुआ|है|होगा|बताओ|बताइए|यहाँ|मेरे|शहर)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length >= 2 ? cleaned : null;
+}
+
+export async function runClientOpenSourceFallback(
+  rawTranscript: string,
+  installedApps: InstalledApp[],
+  pendingRecipient: string | null,
+  pendingChannel: "whatsapp" | "sms"
+): Promise<{ replyText: string; calls: LocalPlannedCall[]; model: string }> {
+  const safe = rawTranscript.trim();
+  const lower = safe.toLowerCase();
+
+  if (pendingRecipient) {
+    return {
+      replyText: `${pendingRecipient} को मैसेज तैयार है।`,
+      calls: [
+        {
+          id: `os_c_msg_${Date.now()}`,
+          name: pendingChannel === "sms" ? "prepare_sms_message" : "resolve_and_send_whatsapp",
+          args: { recipientQuery: pendingRecipient, messageText: safe },
+        },
+      ],
+      model: "open-source-local",
+    };
+  }
+
+  // Safe arithmetic fallback
+  const norm = lower
+    .replace(/\b(into|multiply|guna|x)\b/gi, "*")
+    .replace(/\b(plus|jodo)\b/gi, "+")
+    .replace(/\b(minus|ghatao)\b/gi, "-")
+    .replace(/\b(divide|bhag)\b/gi, "/");
+  const mathMatch = norm.match(/(-?\d+(?:\.\d+)?)\s*([+\-*/])\s*(-?\d+(?:\.\d+)?)/);
+  if (mathMatch) {
+    const a = parseFloat(mathMatch[1]);
+    const op = mathMatch[2];
+    const b = parseFloat(mathMatch[3]);
+    const res =
+      op === "+" ? a + b : op === "-" ? a - b : op === "*" ? a * b : b !== 0 ? a / b : null;
+    if (res !== null && Number.isFinite(res)) {
+      return { replyText: `इसका उत्तर ${Number(res.toFixed(4))} है।`, calls: [], model: "open-source-math" };
+    }
+  }
+
+  // Worldwide Weather via Open-Meteo (CORS-enabled open-source API)
+  if (
+    lower.includes("weather") ||
+    lower.includes("mausam") ||
+    lower.includes("मौसम") ||
+    lower.includes("temperature") ||
+    lower.includes("barish") ||
+    lower.includes("taapman")
+  ) {
+    try {
+      const place = extractClientWorldPlace(safe) ?? "New Delhi";
+      const geoRes = await fetch(
+        `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(place)}&count=1&language=en&format=json`,
+        { signal: AbortSignal.timeout(2500) }
+      );
+      const geo = (await geoRes.json()) as {
+        results?: { latitude: number; longitude: number; name: string; country?: string }[];
+      };
+      const loc = geo.results?.[0];
+      if (loc) {
+        const wxRes = await fetch(
+          `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}&current=temperature_2m,weather_code&timezone=auto`,
+          { signal: AbortSignal.timeout(2500) }
+        );
+        const wx = (await wxRes.json()) as { current?: { temperature_2m?: number; weather_code?: number } };
+        if (typeof wx.current?.temperature_2m === "number") {
+          const desc = CLIENT_WMO_HINDI[wx.current.weather_code ?? 0] ?? "सामान्य मौसम";
+          const label = loc.country ? `${loc.name}, ${loc.country}` : loc.name;
+          return {
+            replyText: `${label} में अभी तापमान ${Math.round(wx.current.temperature_2m)} डिग्री सेल्सियस है और ${desc} है।`,
+            calls: [],
+            model: "open-meteo",
+          };
+        }
+      }
+    } catch {
+      // Fall through cleanly
+    }
+  }
+
+  // Worldwide city local time via Open-Meteo geocoding timezone
+  if (lower.includes("time") || lower.includes("baje") || lower.includes("समय") || lower.includes("बजे")) {
+    const place = extractClientWorldPlace(safe);
+    if (place) {
+      try {
+        const geoRes = await fetch(
+          `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(place)}&count=1&language=en&format=json`,
+          { signal: AbortSignal.timeout(2200) }
+        );
+        const geo = (await geoRes.json()) as {
+          results?: { name: string; country?: string; timezone?: string }[];
+        };
+        const loc = geo.results?.[0];
+        if (loc?.timezone) {
+          const tStr = new Date().toLocaleTimeString("en-IN", {
+            timeZone: loc.timezone,
+            hour: "numeric",
+            minute: "2-digit",
+            weekday: "short",
+          });
+          const label = loc.country ? `${loc.name}, ${loc.country}` : loc.name;
+          return {
+            replyText: `${label} में अभी ${tStr} हो रहे हैं।`,
+            calls: [],
+            model: "open-meteo-timezone",
+          };
+        }
+      } catch {
+        // Fall through
+      }
+    }
+  }
+
+  // Live currency conversion via Frankfurter open-source ECB rates
+  if (/\b(usd|dollar|eur|euro|gbp|pound|jpy|yen|aud|cad|inr)\b/i.test(lower)) {
+    const codeMatch = lower.match(/\b(usd|dollar|eur|euro|gbp|pound|jpy|yen|aud|cad)\b/i);
+    if (codeMatch) {
+      const token = codeMatch[1].toLowerCase();
+      const iso =
+        token === "dollar" ? "USD" : token === "euro" ? "EUR" : token === "pound" ? "GBP" : token === "yen" ? "JPY" : token.toUpperCase();
+      const amountMatch = lower.match(/\b(\d+(?:\.\d+)?)\b/);
+      const amount = amountMatch ? Math.max(1, parseFloat(amountMatch[1])) : 1;
+      try {
+        const fxRes = await fetch(
+          `https://api.frankfurter.app/latest?amount=${amount}&from=${iso}&to=INR`,
+          { signal: AbortSignal.timeout(2200) }
+        );
+        if (fxRes.ok) {
+          const fx = (await fxRes.json()) as { rates?: { INR?: number } };
+          if (typeof fx.rates?.INR === "number") {
+            return {
+              replyText: `${amount} ${iso} अभी लगभग ${fx.rates.INR.toFixed(2)} भारतीय रुपये के बराबर है।`,
+              calls: [],
+              model: "frankfurter-fx",
+            };
+          }
+        }
+      } catch {
+        // Fall through
+      }
+    }
+  }
+
+  // Date / Day
+  if (lower.includes("date") || lower.includes("tarikh") || lower.includes("तारीख") || lower.includes("din")) {
+    const formatted = new Date().toLocaleDateString("hi-IN", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    });
+    return { replyText: `आज ${formatted} है।`, calls: [], model: "open-source-clock" };
+  }
+
+  // App open fallback
+  const foundApp = installedApps.find((a) => lower.includes(a.appName.toLowerCase()));
+  if (foundApp && (lower.includes("open") || lower.includes("kholo") || lower.includes("खोलो"))) {
+    return {
+      replyText: `${foundApp.appName} खोल रही हूँ।`,
+      calls: [{ id: `os_c_app_${Date.now()}`, name: "open_application", args: { appQuery: foundApp.appName } }],
+      model: "open-source-nlu",
+    };
+  }
+
+  // Wikipedia REST Open-Source lookup (CORS origin=*)
+  const topic = safe
+    .replace(/[?!.।,"']/g, " ")
+    .replace(/\b(what is|who is|tell me about|kya hai|kaun hai|batao|jarvis)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (topic.length >= 2) {
+    const lang = /[\u0900-\u097F]/.test(topic) ? "hi" : "en";
+    try {
+      const sRes = await fetch(
+        `https://${lang}.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(topic)}&limit=1&namespace=0&format=json&origin=*`,
+        { signal: AbortSignal.timeout(2200) }
+      );
+      if (sRes.ok) {
+        const sJson = (await sRes.json()) as [string, string[]];
+        const title = sJson?.[1]?.[0];
+        if (title) {
+          const sumRes = await fetch(
+            `https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`,
+            { signal: AbortSignal.timeout(2200) }
+          );
+          if (sumRes.ok) {
+            const sumJson = (await sumRes.json()) as { extract?: string };
+            const first = sumJson.extract?.split(/(?<=[.।])\s+/)[0]?.trim();
+            if (first) {
+              return { replyText: first.slice(0, 220), calls: [], model: "wikipedia-open-source" };
+            }
+          }
+        }
+      }
+    } catch {
+      // Fall through
+    }
+  }
+
+  return {
+    replyText: "जी बोलिए, मैं सुन रही हूँ। आप कॉल, मैसेज, ऐप खोलने या किसी सवाल के बारे में पूछ सकते हैं।",
+    calls: [],
+    model: "open-source-local",
+  };
+}
+

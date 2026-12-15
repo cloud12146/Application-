@@ -24,10 +24,15 @@ data class AutomationStepResult(
     val evidence: String
 )
 
+data class PreparedCallTarget(
+    val displayName: String,
+    val phoneNumber: String
+)
+
 /**
  * Module 5 & 6: Personal Digital Operator & Cross-Application Automation Engine
  * Executes official Android Intents, MediaStore queries, AlarmClock, YouTube Search,
- * Call Dialing, Notification Summarization, and PdfDocument generation.
+ * Call Dialing (with confirmation), Notification Summarization, and PdfDocument generation.
  */
 class CrossAppAutomationEngine(
     private val context: Context,
@@ -36,13 +41,39 @@ class CrossAppAutomationEngine(
     private val messageOperator: MessageOperator
 ) {
 
-    fun placeCall(contactQuery: String, aliases: Map<String, String>): AutomationStepResult {
+    fun openPhoneDialer(): AutomationStepResult {
+        val dialIntent = Intent(Intent.ACTION_DIAL).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        return runCatching {
+            context.startActivity(dialIntent)
+            AutomationStepResult("Phone Dialer", true, "Phone Dialer खोल दिया है।")
+        }.getOrElse {
+            val fallback = appEngine.launchApp("com.google.android.dialer")
+                .recoverCatching { appEngine.launchApp("com.oplus.dialer").getOrThrow() }
+            AutomationStepResult("Phone Dialer", fallback.isSuccess, fallback.getOrElse { "Dialer unavailable" })
+        }
+    }
+
+    fun resolveCallTarget(contactQuery: String, aliases: Map<String, String>): PreparedCallTarget? {
+        val cleaned = contactQuery.trim()
+        if (cleaned.isEmpty() || cleaned.lowercase() in listOf("me", "myself", "mujhe", "self")) {
+            return null
+        }
+        val person = contactEngine.search(cleaned, aliases).firstOrNull() ?: return null
+        val number = person.phoneNumbers.firstOrNull()?.normalizedE164 ?: return null
+        return PreparedCallTarget(person.displayName, number)
+    }
+
+    fun placeCall(
+        contactQuery: String,
+        aliases: Map<String, String>,
+        confirmedByOwner: Boolean = false
+    ): AutomationStepResult {
         val cleaned = contactQuery.trim()
         if (cleaned.isEmpty() || cleaned.lowercase() in listOf("me", "myself", "mujhe", "self")) {
             val dialIntent = Intent(Intent.ACTION_DIAL).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
             return runCatching {
                 context.startActivity(dialIntent)
-                AutomationStepResult("Phone Dialer", true, "Phone Dialer khol diya hai, kripya number ya contact batayein.")
+                AutomationStepResult("Phone Dialer", true, "मैंने Phone Dialer खोल दिया है, बताइए किस नंबर पर कॉल करना है?")
             }.getOrElse {
                 AutomationStepResult("Phone Dialer", false, it.localizedMessage ?: "Dialer unavailable")
             }
@@ -54,7 +85,7 @@ class CrossAppAutomationEngine(
             ?: return AutomationStepResult("Place Call", false, "No phone number for ${person.displayName}.")
 
         val hasCallPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
-        val action = if (hasCallPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        val action = if (confirmedByOwner && hasCallPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL
         val intent = Intent(action, Uri.parse("tel:$number")).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -63,7 +94,11 @@ class CrossAppAutomationEngine(
             AutomationStepResult(
                 stepName = "Call ${person.displayName}",
                 success = true,
-                evidence = if (hasCallPerm) "Started call to ${person.displayName} ($number) via ACTION_CALL." else "Opened dialer for ${person.displayName} ($number) via ACTION_DIAL."
+                evidence = if (confirmedByOwner && hasCallPerm) {
+                    "बिल्कुल, ${person.displayName} को कॉल लगा रही हूँ।"
+                } else {
+                    "${person.displayName} ($number) का नंबर Dialer में तैयार कर दिया है।"
+                }
             )
         }.getOrElse {
             AutomationStepResult("Call ${person.displayName}", false, it.localizedMessage ?: "Dialer launch failed")

@@ -33,7 +33,13 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
    Output: `app/build/outputs/apk/release/app-release.apk`
 
 ## 3. OnePlus OxygenOS 15 Setup Checklist
-1. **Default Assistant**: Settings -> Apps -> Default Apps -> Digital Assistant App -> Select **JARVIS AI**.
-2. **Battery Optimization**: Settings -> Battery -> Battery Optimization -> JARVIS AI -> **Don't optimize** (required on OxygenOS 15 so `VoiceForegroundService` stays active during active sessions).
-3. **Optional AccessibilityService**: Settings -> Accessibility -> Downloaded Apps -> **JARVIS Screen Operator** (enable only if screen automation is desired).
-4. **Notification Access**: Settings -> Notifications -> Notification Access -> **JARVIS Notification Reader** (required for reading/replying to WhatsApp notifications by voice).
+1. **Apply All Permissions**: Launch JARVIS AI and grant Microphone, Contacts, Phone, Camera, Media, and Bluetooth runtime permissions, then use **Permissions Dashboard -> Apply All Permissions** for Notification Listener, Battery Optimization, and Optional Accessibility.
+2. **Default Assistant**: Settings -> Apps -> Default Apps -> Digital Assistant App -> Select **JARVIS AI**.
+3. **Battery Optimization**: Settings -> Battery -> Battery Optimization -> JARVIS AI -> **Don't optimize** (required on OxygenOS 15 so `VoiceForegroundService` stays active during active sessions).
+4. **Optional AccessibilityService**: Settings -> Accessibility -> Downloaded Apps -> **JARVIS Screen Operator** (enable only if screen automation is desired).
+5. **Notification Access**: Settings -> Notifications -> Notification Access -> **JARVIS Notification Reader** (required for reading/replying to WhatsApp notifications by voice).
+6. **Physical Device Voice Verification (`CPH2467`)**:
+   - Confirm immediate mic launch without tapping the Orb, and accurate `"Always-On Listening"` state only when `SpeechRecognizer` is active.
+   - Verify all 8 voice commands: `"Hey Jarvis"`, `"Jarvis suno"`, `"Jarvis ruko"`, `"Jarvis so jao"`, `"Jarvis dobara suno"`, `"Jarvis WhatsApp kholo"`, `"Jarvis phone kholo"`, `"Jarvis mujhe call lagao"`.
+   - Verify outgoing calls to saved contacts prepare the dialer and ask voice/tap confirmation before dialing (`ACTION_CALL` / `ACTION_DIAL`).
+

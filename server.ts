@@ -3,15 +3,14 @@ import fs from "fs";
 import path from "path";
 import dotenv from "dotenv";
 import JSZip from "jszip";
-import { createServer as createViteServer } from "vite";
-import { FunctionDeclaration, GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import { type FunctionDeclaration, GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 
 dotenv.config();
 
 const PORT = 3000;
 const ANDROID_PROJECT_ROOT = path.resolve(process.cwd(), "android-project");
-const GEMINI_MODEL = "gemini-4-hydrogen";
-const GEMINI_LITE_MODEL = "gemini-3.5-flash-lite";
+const GEMINI_MODEL = "gemini-3.5-flash-lite";
+const GEMINI_LITE_MODEL = "gemini-4-hydrogen";
 const GEMINI_TTS_MODEL = "gemini-3.8-flash-tts";
 const GEMINI_TTS_LITE_MODEL = "gemini-3.8-flash-lite-tts";
 
@@ -34,8 +33,36 @@ function isQuotaError(err: unknown): boolean {
   return msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.toLowerCase().includes("quota");
 }
 
+function isTransientFallbackError(err: unknown): boolean {
+  if (isQuotaError(err)) return true;
+  const msg = (err instanceof Error ? err.message : String(err ?? "")).toLowerCase();
+  return (
+    msg.includes("503") ||
+    msg.includes("unavailable") ||
+    msg.includes("high demand") ||
+    msg.includes("overloaded") ||
+    msg.includes("timeout")
+  );
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timeout after ${ms}ms`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 function getActivePlannerModel(): string {
-  return Date.now() < primaryModelCooldownUntil ? GEMINI_LITE_MODEL : GEMINI_MODEL;
+  return GEMINI_MODEL;
 }
 
 function getActiveTtsModel(): string {
@@ -45,8 +72,12 @@ function getActiveTtsModel(): string {
 function createGeminiClient(): GoogleGenAI | null {
   const apiKey = getGeminiApiKey();
   if (!apiKey) return null;
-  if (!sharedGeminiClient || cachedAiKey !== apiKey) {
+  if (cachedAiKey !== apiKey) {
     cachedAiKey = apiKey;
+    sharedGeminiClient = null;
+    sharedGeminiTtsClient = null;
+  }
+  if (!sharedGeminiClient) {
     sharedGeminiClient = new GoogleGenAI({
       apiKey,
       httpOptions: {
@@ -55,7 +86,6 @@ function createGeminiClient(): GoogleGenAI | null {
         },
       },
     });
-    sharedGeminiTtsClient = null;
   }
   return sharedGeminiClient;
 }
@@ -63,8 +93,12 @@ function createGeminiClient(): GoogleGenAI | null {
 function createGeminiTtsClient(): GoogleGenAI | null {
   const apiKey = getGeminiApiKey();
   if (!apiKey) return null;
-  if (!sharedGeminiTtsClient || cachedAiKey !== apiKey) {
+  if (cachedAiKey !== apiKey) {
     cachedAiKey = apiKey;
+    sharedGeminiClient = null;
+    sharedGeminiTtsClient = null;
+  }
+  if (!sharedGeminiTtsClient) {
     sharedGeminiTtsClient = new GoogleGenAI({
       apiKey,
       apiVersion: "v1beta",
@@ -74,7 +108,6 @@ function createGeminiTtsClient(): GoogleGenAI | null {
         },
       },
     });
-    sharedGeminiClient = null;
   }
   return sharedGeminiTtsClient;
 }
@@ -109,6 +142,462 @@ const otpOrCredentialPattern =
 
 function redactSensitiveTokens(input: string): string {
   return input.replace(otpOrCredentialPattern, "[REDACTED_CREDENTIAL]");
+}
+
+const WMO_HINDI: Record<number, string> = {
+  0: "आसमान बिल्कुल साफ़",
+  1: "मौसम ज़्यादातर साफ़",
+  2: "हल्के बादल छाए हुए",
+  3: "आसमान में बादल छाए हुए",
+  45: "हल्का कोहरा",
+  48: "घना कोहरा",
+  51: "हल्की बूंदाबांदी",
+  53: "बूंदाबांदी",
+  55: "तेज़ बूंदाबांदी",
+  61: "हल्की बारिश",
+  63: "बारिश",
+  65: "तेज़ बारिश",
+  71: "हल्की बर्फ़बारी",
+  80: "हल्की बारिश की बौछारें",
+  81: "बारिश की बौछारें",
+  95: "गरज के साथ बारिश",
+};
+
+function safeCalculateExpression(input: string): number | null {
+  const normalized = input
+    .toLowerCase()
+    .replace(/\b(into|multiply|multiplied by|guna|x)\b/gi, "*")
+    .replace(/\b(plus|jodo|add)\b/gi, "+")
+    .replace(/\b(minus|ghatao|subtract)\b/gi, "-")
+    .replace(/\b(divided by|divide by|bhag|batao)\b/gi, "/");
+
+  const percentMatch = normalized.match(/(\d+(?:\.\d+)?)\s*(?:ka|of)\s*(\d+(?:\.\d+)?)\s*(?:percent|%|pratishat)/i);
+  if (percentMatch) {
+    const base = parseFloat(percentMatch[1]);
+    const pct = parseFloat(percentMatch[2]);
+    if (Number.isFinite(base) && Number.isFinite(pct)) {
+      return Number(((base * pct) / 100).toFixed(2));
+    }
+  }
+
+  const exprMatch = normalized.match(/(-?\d+(?:\.\d+)?)\s*([+\-*/])\s*(-?\d+(?:\.\d+)?)/);
+  if (!exprMatch) return null;
+  const a = parseFloat(exprMatch[1]);
+  const op = exprMatch[2];
+  const b = parseFloat(exprMatch[3]);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  if (op === "+") return Number((a + b).toFixed(4));
+  if (op === "-") return Number((a - b).toFixed(4));
+  if (op === "*") return Number((a * b).toFixed(4));
+  if (op === "/") return b === 0 ? null : Number((a / b).toFixed(4));
+  return null;
+}
+
+function extractWorldPlaceFromQuery(command: string): string | null {
+  const cleaned = command
+    .replace(/[?!.।,"']/g, " ")
+    .replace(
+      /\b(jarvis|hey jarvis|aaj|abhi|kal|today|now|live|currently|right now|weather|mausam|temperature|temp|taapman|barish|rain|forecast|climate|time|baje|clock|samay|kya|hua|huaa|chal|raha|rahi|whats|what's|mein|me|main|in|at|of|from|ke|ki|ka|kaisa|kaisi|kitna|kitni|hai|hoga|hogi|ho rahi|batao|bataiye|tell me|what is|the|please|world|yahan|here|mere|my|city|shehar)\b/gi,
+      " "
+    )
+    .replace(/(आज|अभी|कल|मौसम|तापमान|बारिश|समय|कितने|बजे|में|का|की|के|कैसा|कैसी|कितना|क्या|हुआ|है|होगा|बताओ|बताइए|यहाँ|मेरे|शहर)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned || cleaned.length < 2) return null;
+  return cleaned;
+}
+
+async function fetchOpenMeteoWeather(
+  command: string,
+  userCoords?: { lat: number; lon: number } | null
+): Promise<string | null> {
+  try {
+    const place = extractWorldPlaceFromQuery(command);
+    let lat: number;
+    let lon: number;
+    let label: string;
+
+    if (place) {
+      const geoRes = await fetch(
+        `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(place)}&count=1&language=en&format=json`,
+        { signal: AbortSignal.timeout(2500) }
+      );
+      if (!geoRes.ok) return null;
+      const geoJson = (await geoRes.json()) as {
+        results?: { latitude: number; longitude: number; name: string; country?: string }[];
+      };
+      const loc = geoJson.results?.[0];
+      if (!loc) return null;
+      lat = loc.latitude;
+      lon = loc.longitude;
+      label = loc.country ? `${loc.name}, ${loc.country}` : loc.name;
+    } else if (userCoords && Number.isFinite(userCoords.lat) && Number.isFinite(userCoords.lon)) {
+      lat = userCoords.lat;
+      lon = userCoords.lon;
+      label = "आपकी लोकेशन";
+    } else {
+      lat = 28.6139;
+      lon = 77.209;
+      label = "New Delhi, India";
+    }
+
+    const wxRes = await fetch(
+      `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&timezone=auto`,
+      { signal: AbortSignal.timeout(2500) }
+    );
+    if (!wxRes.ok) return null;
+    const wxJson = (await wxRes.json()) as {
+      current?: {
+        temperature_2m?: number;
+        relative_humidity_2m?: number;
+        weather_code?: number;
+        wind_speed_10m?: number;
+      };
+    };
+    const temp = wxJson.current?.temperature_2m;
+    const code = wxJson.current?.weather_code ?? 0;
+    const wind = wxJson.current?.wind_speed_10m;
+    if (typeof temp !== "number") return null;
+    const desc = WMO_HINDI[code] ?? "सामान्य मौसम";
+    const windStr = typeof wind === "number" ? ` और हवा ${Math.round(wind)} किलोमीटर प्रति घंटा है` : "";
+    return `${label} में अभी तापमान ${Math.round(temp)} डिग्री सेल्सियस है, ${desc} है${windStr}।`;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchWorldCityTime(command: string): Promise<string | null> {
+  const place = extractWorldPlaceFromQuery(command);
+  if (!place) return null;
+  try {
+    const geoRes = await fetch(
+      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(place)}&count=1&language=en&format=json`,
+      { signal: AbortSignal.timeout(2200) }
+    );
+    if (!geoRes.ok) return null;
+    const geoJson = (await geoRes.json()) as {
+      results?: { name: string; country?: string; timezone?: string }[];
+    };
+    const loc = geoJson.results?.[0];
+    if (!loc?.timezone) return null;
+    const timeStr = new Date().toLocaleTimeString("en-IN", {
+      timeZone: loc.timezone,
+      hour: "numeric",
+      minute: "2-digit",
+      weekday: "short",
+    });
+    const label = loc.country ? `${loc.name}, ${loc.country}` : loc.name;
+    return `${label} में अभी ${timeStr} हो रहे हैं।`;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchLiveCurrencyRate(command: string): Promise<string | null> {
+  const lower = command.toLowerCase();
+  const currencyMap: [RegExp, string, string][] = [
+    [/\b(usd|dollar|dollars|अमेरिकी डॉलर|डॉलर)\b/i, "USD", "अमेरिकी डॉलर"],
+    [/\b(eur|euro|euros|यूरो)\b/i, "EUR", "यूरो"],
+    [/\b(gbp|pound|pounds|पाउंड)\b/i, "GBP", "ब्रिटिश पाउंड"],
+    [/\b(jpy|yen|येन)\b/i, "JPY", "जापानी येन"],
+    [/\b(aud|australian dollar)\b/i, "AUD", "ऑस्ट्रेलियाई डॉलर"],
+    [/\b(cad|canadian dollar)\b/i, "CAD", "कैनेडियन डॉलर"],
+  ];
+  const matched = currencyMap.find(([re]) => re.test(lower));
+  if (!matched) return null;
+  const amountMatch = lower.match(/\b(\d+(?:\.\d+)?)\b/);
+  const amount = amountMatch ? Math.max(1, parseFloat(amountMatch[1])) : 1;
+  try {
+    const r = await fetch(
+      `https://api.frankfurter.app/latest?amount=${amount}&from=${matched[1]}&to=INR`,
+      { signal: AbortSignal.timeout(2200) }
+    );
+    if (!r.ok) return null;
+    const j = (await r.json()) as { rates?: { INR?: number } };
+    const inr = j.rates?.INR;
+    if (typeof inr !== "number") return null;
+    return `${amount} ${matched[2]} अभी लगभग ${inr.toFixed(2)} भारतीय रुपये के बराबर है।`;
+  } catch {
+    return null;
+  }
+}
+
+function cleanTopicQuery(raw: string): string {
+  return raw
+    .replace(/[?!.।,"']/g, " ")
+    .replace(
+      /\b(what is|who is|tell me about|explain|meaning of|define|kya hai|kaun hai|kaun the|kisne|kahan hai|kab|kaise|batao|bataiye|ke bare mein|ke baare me|jarvis|hey jarvis)\b/gi,
+      " "
+    )
+    .replace(/(क्या है|कौन है|कौन थे|बताओ|बताइए|के बारे में)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function fetchWikipediaSummary(topic: string): Promise<string | null> {
+  if (!topic || topic.length < 2) return null;
+  const tryWiki = async (lang: "hi" | "en"): Promise<string | null> => {
+    try {
+      const searchUrl = `https://${lang}.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(topic)}&limit=1&namespace=0&format=json`;
+      const sRes = await fetch(searchUrl, { signal: AbortSignal.timeout(1800) });
+      if (!sRes.ok) return null;
+      const sJson = (await sRes.json()) as [string, string[]];
+      const bestTitle = sJson?.[1]?.[0];
+      if (!bestTitle) return null;
+
+      const sumUrl = `https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(bestTitle)}`;
+      const sumRes = await fetch(sumUrl, { signal: AbortSignal.timeout(1800) });
+      if (!sumRes.ok) return null;
+      const sumJson = (await sumRes.json()) as { extract?: string; title?: string };
+      const titleLower = (sumJson.title ?? bestTitle).toLowerCase();
+      const topicWords = topic.toLowerCase().split(/\s+/).filter((w) => w.length >= 3);
+      if (topicWords.length > 0 && !topicWords.some((w) => titleLower.includes(w))) {
+        return null;
+      }
+      const extract = (sumJson.extract ?? "").trim();
+      if (!extract) return null;
+      const firstSentence = extract.split(/(?<=[.।])\s+/)[0]?.trim() || extract;
+      return firstSentence.slice(0, 220);
+    } catch {
+      return null;
+    }
+  };
+
+  const hasDevanagari = /[\u0900-\u097F]/.test(topic);
+  if (hasDevanagari) {
+    return (await tryWiki("hi")) ?? (await tryWiki("en"));
+  }
+  return (await tryWiki("en")) ?? (await tryWiki("hi"));
+}
+
+async function fetchDuckDuckGoSummary(topic: string): Promise<string | null> {
+  if (!topic || topic.length < 2) return null;
+  try {
+    const res = await fetch(
+      `https://api.duckduckgo.com/?q=${encodeURIComponent(topic)}&format=json&no_html=1&skip_disambig=1`,
+      { signal: AbortSignal.timeout(1800) }
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as { AbstractText?: string; Answer?: string; Definition?: string };
+    const text = (json.Answer || json.AbstractText || json.Definition || "").trim();
+    if (!text) return null;
+    return text.split(/(?<=[.।])\s+/)[0]?.slice(0, 220) || null;
+  } catch {
+    return null;
+  }
+}
+
+async function runOpenSourceFallbackPlan(params: {
+  command: string;
+  languagePreference?: string;
+  installedApps?: string[];
+  pendingRecipient?: string | null;
+  pendingChannel?: string;
+  lastActiveSender?: string | null;
+  userCoords?: { lat: number; lon: number } | null;
+}) {
+  const t0 = Date.now();
+  const safeCommand = redactSensitiveTokens(params.command.trim());
+  const lower = safeCommand.toLowerCase();
+  const makeId = (prefix: string) => `${prefix}_${Date.now().toString(36)}`;
+
+  const finish = (
+    replyText: string,
+    functionCalls: { id: string; name: string; args: Record<string, unknown> }[] = [],
+    model = "open-source-hybrid"
+  ) => ({
+    redactedCommand: safeCommand,
+    replyText,
+    functionCalls,
+    provider: "Open-Source Engine (Wikipedia · Open-Meteo · Local NLU)",
+    model,
+    latencyMs: Date.now() - t0,
+  });
+
+  if (/\b(otp|pin|cvv|password|passcode|atm pin|upi pin|bank balance)\b/i.test(lower)) {
+    return finish("सुरक्षा कारणों से मैं OTP, PIN या पासवर्ड एक्सेस नहीं कर सकती।", [
+      { id: makeId("os_sec"), name: "block_restricted_credential", args: { reason: "sensitive credential protection" } },
+    ]);
+  }
+
+  if (params.pendingRecipient) {
+    if (params.pendingChannel === "sms") {
+      return finish(`${params.pendingRecipient} को SMS तैयार है।`, [
+        {
+          id: makeId("os_sms"),
+          name: "prepare_sms_message",
+          args: { recipientQuery: params.pendingRecipient, messageText: safeCommand },
+        },
+      ]);
+    }
+    return finish(`${params.pendingRecipient} को WhatsApp मैसेज तैयार है।`, [
+      {
+        id: makeId("os_wa"),
+        name: "resolve_and_send_whatsapp",
+        args: { recipientQuery: params.pendingRecipient, messageText: safeCommand },
+      },
+    ]);
+  }
+
+  if (
+    lower.includes("weather") ||
+    lower.includes("mausam") ||
+    lower.includes("मौसम") ||
+    lower.includes("temperature") ||
+    lower.includes("barish") ||
+    lower.includes("बारिश") ||
+    lower.includes("taapman") ||
+    lower.includes("तापमान")
+  ) {
+    const wxReply = await fetchOpenMeteoWeather(safeCommand, params.userCoords);
+    if (wxReply) return finish(wxReply, [], "open-meteo");
+  }
+
+  if (lower.includes("time") || lower.includes("baje") || lower.includes("समय") || lower.includes("बजे")) {
+    const worldTime = await fetchWorldCityTime(safeCommand);
+    if (worldTime) return finish(worldTime, [], "open-meteo-timezone");
+  }
+
+  if (/\b(usd|dollar|eur|euro|gbp|pound|jpy|yen|aud|cad|rate|rupaye|rupee|डॉलर|यूरो|पाउंड)\b/i.test(lower)) {
+    const rate = await fetchLiveCurrencyRate(safeCommand);
+    if (rate) return finish(rate, [], "frankfurter-fx");
+  }
+
+  const calc = safeCalculateExpression(safeCommand);
+  if (calc !== null) {
+    return finish(`इसका उत्तर ${calc} है।`, [], "local-math");
+  }
+
+  if (
+    lower.includes("date") ||
+    lower.includes("tarikh") ||
+    lower.includes("tareekh") ||
+    lower.includes("तारीख") ||
+    lower.includes("kaun sa din") ||
+    lower.includes("which day") ||
+    lower.includes("aaj kya din")
+  ) {
+    const now = new Date();
+    const formatted = now.toLocaleDateString("hi-IN", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+      timeZone: "Asia/Kolkata",
+    });
+    return finish(`आज ${formatted} है।`, [], "local-clock");
+  }
+
+  if (
+    lower.includes("administrator") ||
+    lower.includes("device admin") ||
+    lower.includes("एडमिनिस्ट्रेटर") ||
+    (lower.includes("admin") && (lower.includes("banao") || lower.includes("bana") || lower.includes("ban") || lower.includes("control")))
+  ) {
+    return finish(
+      "JARVIS को असली फ़ोन एडमिनिस्ट्रेटर बनाने के लिए Android 15 APK इंस्टॉल करके Device Administrator और Accessibility ऑन करें; इसके बाद यह बोलने से ही फ़ोन लॉक, स्क्रॉल, बैक, ब्राइटनेस और ऐप्स कंट्रोल करेगा।",
+      [{ id: makeId("os_admin"), name: "open_device_admin_setup", args: { reason: "owner_request" } }],
+      "local-admin"
+    );
+  }
+
+  const callMatch =
+    safeCommand.match(/^(.+?)\s+(?:ko|to)\s+call\s*(?:lagao|karo|kijiye)?/i) ||
+    safeCommand.match(/call\s+([a-zA-Z\u0900-\u097F\s]{2,25})/i);
+  if ((lower.includes("call") || lower.includes("कॉल")) && callMatch?.[1]) {
+    const target = callMatch[1].replace(/\b(jarvis|please|plz|ek|ab|useko|usko)\b/gi, "").trim();
+    const resolvedTarget = target || params.lastActiveSender || "mujhe";
+    return finish(`${resolvedTarget} को कॉल लगा रही हूँ।`, [
+      { id: makeId("os_call"), name: "place_phone_call", args: { recipientQuery: resolvedTarget } },
+    ]);
+  }
+
+  if (lower.includes("whatsapp") || lower.includes("व्हाट्सएप")) {
+    const waTextMatch = safeCommand.match(/(.+?)\s+(?:ko|par)\s+whatsapp.*?(?:bhejo|message|msg|likho)\s*(.*)$/i);
+    if (waTextMatch?.[1]) {
+      const recipient = waTextMatch[1].replace(/\b(jarvis|please)\b/gi, "").trim();
+      const msg = (waTextMatch[2] ?? "").replace(/^(ki|ke)\s+/i, "").trim();
+      if (msg) {
+        return finish(`${recipient} को WhatsApp मैसेज तैयार है।`, [
+          {
+            id: makeId("os_wa"),
+            name: "resolve_and_send_whatsapp",
+            args: { recipientQuery: recipient, messageText: msg },
+          },
+        ]);
+      }
+      return finish(`${recipient} को WhatsApp पर क्या मैसेज भेजना है?`, [
+        {
+          id: makeId("os_ask"),
+          name: "ask_follow_up_message",
+          args: { recipientQuery: recipient, channel: "whatsapp" },
+        },
+      ]);
+    }
+  }
+
+  if (lower.includes("youtube") && (lower.includes("search") || lower.includes("chalao") || lower.includes("play") || lower.includes("dekho"))) {
+    const q = safeCommand.replace(/\b(jarvis|youtube|par|pe|search|karo|chalao|play|dekho)\b/gi, "").trim();
+    if (q) {
+      return finish(`YouTube पर ${q} चला रही हूँ।`, [
+        { id: makeId("os_yt"), name: "search_web_or_youtube", args: { platform: "youtube", query: q } },
+      ]);
+    }
+  }
+
+  if (lower.includes("google") && (lower.includes("search") || lower.includes("dhundo") || lower.includes("batao"))) {
+    const q = safeCommand.replace(/\b(jarvis|google|par|pe|search|karo|dhundo|batao)\b/gi, "").trim();
+    if (q) {
+      return finish(`Google पर ${q} सर्च कर रही हूँ।`, [
+        { id: makeId("os_g"), name: "search_web_or_youtube", args: { platform: "google", query: q } },
+      ]);
+    }
+  }
+
+  if (lower.includes("yaad dila") || lower.includes("reminder")) {
+    return finish("ठीक है, मैंने रिमाइंडर सेव कर लिया है।", [
+      { id: makeId("os_rem"), name: "save_reminder", args: { title: safeCommand, whenText: "जल्द" } },
+    ]);
+  }
+
+  if (lower.includes("notification") || lower.includes("नोटिफिकेशन")) {
+    return finish("अभी आपके हाल के नोटिफिकेशन पढ़ रही हूँ।", [
+      { id: makeId("os_not"), name: "read_notifications", args: {} },
+    ]);
+  }
+
+  if (Array.isArray(params.installedApps) && (lower.includes("open") || lower.includes("kholo") || lower.includes("खोलो"))) {
+    const foundApp = params.installedApps.find((name) => lower.includes(name.toLowerCase()));
+    if (foundApp) {
+      return finish(`${foundApp} खोल रही हूँ।`, [
+        { id: makeId("os_app"), name: "open_application", args: { appQuery: foundApp } },
+      ]);
+    }
+  }
+
+  if (lower.includes("tum kaun") || lower.includes("who are you") || lower.includes("apna naam") || lower.includes("your name")) {
+    return finish("मैं JARVIS हूँ, आपकी वॉयस असिस्टेंट। आप मुझे कॉल, मैसेज, ऐप या किसी भी सवाल के लिए बोल सकते हैं।");
+  }
+  if (lower.includes("kya kar sakt") || lower.includes("what can you do") || lower.includes("help")) {
+    return finish("मैं आपके लिए कॉल लगा सकती हूँ, WhatsApp मैसेज तैयार कर सकती हूँ, ऐप्स खोल सकती हूँ, मौसम और जानकारी बता सकती हूँ।");
+  }
+  if (lower.includes("joke") || lower.includes("chutkula") || lower.includes("चुटकुला")) {
+    return finish("टीचर ने पूछा: सबसे तेज़ क्या चलता है? छात्र बोला: जब मम्मी कहें फ़ोन रख दो, तो उंगलियां रॉकेट से भी तेज़ चलती हैं!");
+  }
+
+  const topic = cleanTopicQuery(safeCommand);
+  if (topic.length >= 2) {
+    const [wikiSummary, ddgSummary] = await Promise.all([
+      fetchWikipediaSummary(topic),
+      fetchDuckDuckGoSummary(topic),
+    ]);
+    const answer = wikiSummary || ddgSummary;
+    if (answer) {
+      return finish(answer, [], wikiSummary ? "wikipedia-open-source" : "duckduckgo-open-source");
+    }
+  }
+
+  return finish("जी बोलिए, मैं सुन रही हूँ। आप किस ऐप, कॉल, मौसम या सवाल के बारे में जानना चाहते हैं?");
 }
 
 type SpeechLang = "hindi" | "hinglish" | "en-in";
@@ -284,7 +773,7 @@ interface CachedTtsClip {
 }
 
 const ttsAudioCache = new Map<string, CachedTtsClip>();
-let recommendedAutoVoice: "Zephyr" | "Kore" = "Zephyr";
+let recommendedAutoVoice: "Zephyr" | "Kore" = "Kore";
 
 const geminiToolDeclarations: FunctionDeclaration[] = [
   {
@@ -535,6 +1024,64 @@ const geminiToolDeclarations: FunctionDeclaration[] = [
       required: ["reason"],
     },
   },
+  {
+    name: "system_global_action",
+    description:
+      "Execute Android system navigation or hardware action via Device Admin / AccessibilityService (home, back, recents, notifications, quick_settings, lock_screen, screenshot).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        actionType: {
+          type: Type.STRING,
+          description: "home, back, recents, notifications, quick_settings, lock_screen, screenshot",
+        },
+      },
+      required: ["actionType"],
+    },
+  },
+  {
+    name: "control_brightness",
+    description: "Adjust screen brightness up, down, full, or low.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        direction: { type: Type.STRING, description: "up, down, full, or low" },
+      },
+      required: ["direction"],
+    },
+  },
+  {
+    name: "device_scroll",
+    description: "Scroll the active screen up or down via AccessibilityService.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        direction: { type: Type.STRING, description: "up or down" },
+      },
+      required: ["direction"],
+    },
+  },
+  {
+    name: "click_screen_text",
+    description: "Click a visible button or text label on the current screen via AccessibilityService.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        labelQuery: { type: Type.STRING, description: "Visible button text or label" },
+      },
+      required: ["labelQuery"],
+    },
+  },
+  {
+    name: "open_device_admin_setup",
+    description: "Open Android Device Administrator activation & accessibility setup for full voice control.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        reason: { type: Type.STRING, description: "Setup reason" },
+      },
+    },
+  },
 ];
 
 function collectAndroidFiles(dir: string, baseDir: string = dir): { path: string; size: number }[] {
@@ -665,6 +1212,7 @@ async function startServer() {
         pendingRecipient = null,
         pendingChannel = "whatsapp",
         conversationHistory = [],
+        userCoords = null,
       } = req.body ?? {};
 
       if (!command || typeof command !== "string") {
@@ -673,11 +1221,78 @@ async function startServer() {
       }
 
       const safeCommand = redactSensitiveTokens(command.trim());
+      const compactApps = Array.isArray(installedApps)
+        ? installedApps.slice(0, 20).map((a: unknown) => (typeof a === "string" ? a : (a as { appName?: string })?.appName ?? "")).filter(Boolean)
+        : [];
+
+      const lowerCmd = safeCommand.toLowerCase();
+      const isWeatherAsk =
+        lowerCmd.includes("weather") ||
+        lowerCmd.includes("mausam") ||
+        lowerCmd.includes("मौसम") ||
+        lowerCmd.includes("temperature") ||
+        lowerCmd.includes("barish") ||
+        lowerCmd.includes("बारिश") ||
+        lowerCmd.includes("taapman") ||
+        lowerCmd.includes("तापमान");
+
+      if (isWeatherAsk && !lowerCmd.includes("open") && !lowerCmd.includes("kholo")) {
+        const liveWeather = await fetchOpenMeteoWeather(safeCommand, userCoords);
+        if (liveWeather) {
+          res.json({
+            redactedCommand: safeCommand,
+            replyText: liveWeather,
+            functionCalls: [],
+            provider: "Open-Meteo Worldwide Weather",
+            model: "open-meteo-global",
+            latencyMs: Date.now() - tStart,
+          });
+          return;
+        }
+      }
+
+      if ((lowerCmd.includes("time") || lowerCmd.includes("baje") || lowerCmd.includes("समय") || lowerCmd.includes("बजे")) && extractWorldPlaceFromQuery(safeCommand)) {
+        const worldTime = await fetchWorldCityTime(safeCommand);
+        if (worldTime) {
+          res.json({
+            redactedCommand: safeCommand,
+            replyText: worldTime,
+            functionCalls: [],
+            provider: "Open-Meteo World Time",
+            model: "open-meteo-timezone",
+            latencyMs: Date.now() - tStart,
+          });
+          return;
+        }
+      }
+
+      if (/\b(usd|dollar|eur|euro|gbp|pound|jpy|yen|aud|cad|rate|rupaye|rupee|डॉलर|यूरो|पाउंड)\b/i.test(lowerCmd)) {
+        const fxReply = await fetchLiveCurrencyRate(safeCommand);
+        if (fxReply) {
+          res.json({
+            redactedCommand: safeCommand,
+            replyText: fxReply,
+            functionCalls: [],
+            provider: "Frankfurter Live FX",
+            model: "frankfurter-fx",
+            latencyMs: Date.now() - tStart,
+          });
+          return;
+        }
+      }
+
       const ai = createGeminiClient();
       if (!ai) {
-        res.status(503).json({
-          error: "GEMINI_API_KEY is not configured in Settings > Secrets.",
+        const osPlan = await runOpenSourceFallbackPlan({
+          command: safeCommand,
+          languagePreference,
+          installedApps: compactApps,
+          pendingRecipient,
+          pendingChannel,
+          lastActiveSender,
+          userCoords,
         });
+        res.json({ ...osPlan, latencyMs: Date.now() - tStart });
         return;
       }
 
@@ -689,14 +1304,11 @@ async function startServer() {
             .join("\n")
         : "";
 
-      const compactApps = Array.isArray(installedApps)
-        ? installedApps.slice(0, 20).map((a: unknown) => (typeof a === "string" ? a : (a as { appName?: string })?.appName ?? "")).filter(Boolean)
-        : [];
-
       const systemInstruction = [
-        "You are JARVIS, a fast Indian female personal voice assistant (OnePlus Nord 3 Lite, Android 15).",
-        `Language: ${languagePreference}. Use Devanagari for Hindi words + English app names (e.g. 'जी बोलिए।', 'सोनम को WhatsApp मैसेज तैयार है।'). Max 1 short natural sentence, zero markdown.`,
-        "RULES: If PENDING RECIPIENT is active, treat utterance as message text -> call resolve_and_send_whatsapp (or prepare_sms_message). If recipient named without message -> call ask_follow_up_message. Resolve pronouns ('useko', 'ab call lagao') from recent turns. Never access OTPs/PINs (call block_restricted_credential). For UPI/delete/publish -> call request_safety_confirmation.",
+        "You are JARVIS, a smart, poised, Siri-style personal voice assistant with worldwide general knowledge.",
+        `Language: ${languagePreference}. Answer in clear Devanagari Hindi or smooth Hinglish/English matching the user's question. Max 1-2 short natural spoken sentences, zero markdown.`,
+        "ACCURACY RULES: Answer ANY worldwide question (science, history, geography, countries, capitals, tech, coding, math, global facts) accurately and concisely. Do NOT invent answers. ONLY invoke a device tool when the user explicitly requests a phone/app action (open app, call, WhatsApp, SMS, alarm, reminder, settings, battery, torch, volume, brightness, lock screen, back/home/recents/screenshot, scroll, tap button, device admin, YouTube/Google search). NEVER call open_application for general questions.",
+        "STATE RULES: If PENDING RECIPIENT is active, treat utterance as message text -> call resolve_and_send_whatsapp (or prepare_sms_message). If recipient named without message -> call ask_follow_up_message. Resolve pronouns ('useko', 'ab call lagao') from recent turns. Never access OTPs/PINs (call block_restricted_credential). For UPI/delete/publish -> call request_safety_confirmation.",
         Object.keys(aliases ?? {}).length ? `Aliases: ${JSON.stringify(aliases)}` : "",
         compactApps.length ? `Apps: ${JSON.stringify(compactApps)}` : "",
         pendingRecipient ? `PENDING RECIPIENT (${pendingChannel}): ${pendingRecipient}` : "",
@@ -706,58 +1318,35 @@ async function startServer() {
         .filter(Boolean)
         .join("\n");
 
-      let activeModel = getActivePlannerModel();
+      const activeModel = getActivePlannerModel();
       let response;
-      if (activeModel === GEMINI_MODEL) {
-        try {
-          response = await ai.models.generateContent({
-            model: GEMINI_MODEL,
+      try {
+        response = await withTimeout(
+          ai.models.generateContent({
+            model: activeModel,
             contents: safeCommand,
             config: {
               systemInstruction,
               tools: [{ functionDeclarations: geminiToolDeclarations }],
-              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-              temperature: 0.25,
-              maxOutputTokens: 160,
+              temperature: 0.15,
+              maxOutputTokens: 220,
             },
-          });
-        } catch (primaryErr) {
-          if (isQuotaError(primaryErr)) {
-            primaryModelCooldownUntil = Date.now() + QUOTA_COOLDOWN_MS;
-            activeModel = GEMINI_LITE_MODEL;
-            response = await withRetry(
-              () =>
-                ai.models.generateContent({
-                  model: GEMINI_LITE_MODEL,
-                  contents: safeCommand,
-                  config: {
-                    systemInstruction,
-                    tools: [{ functionDeclarations: geminiToolDeclarations }],
-                    temperature: 0.25,
-                    maxOutputTokens: 160,
-                  },
-                }),
-              1
-            );
-          } else {
-            throw primaryErr;
-          }
-        }
-      } else {
-        response = await withRetry(
-          () =>
-            ai.models.generateContent({
-              model: GEMINI_LITE_MODEL,
-              contents: safeCommand,
-              config: {
-                systemInstruction,
-                tools: [{ functionDeclarations: geminiToolDeclarations }],
-                temperature: 0.25,
-                maxOutputTokens: 160,
-              },
-            }),
-          1
+          }),
+          10500,
+          activeModel
         );
+      } catch {
+        const osPlan = await runOpenSourceFallbackPlan({
+          command: safeCommand,
+          languagePreference,
+          installedApps: compactApps,
+          pendingRecipient,
+          pendingChannel,
+          lastActiveSender,
+          userCoords,
+        });
+        res.json({ ...osPlan, latencyMs: Date.now() - tStart });
+        return;
       }
 
       const functionCalls = (response.functionCalls ?? []).map((fc) => ({
@@ -775,9 +1364,17 @@ async function startServer() {
         latencyMs: Date.now() - tStart,
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Gemini voice planning failed.";
-      const status = isQuotaError(error) ? 429 : 500;
-      res.status(status).json({ error: message, latencyMs: Date.now() - tStart });
+      try {
+        const commandText = typeof req.body?.command === "string" ? req.body.command : "";
+        const osPlan = await runOpenSourceFallbackPlan({
+          command: commandText,
+          languagePreference: req.body?.languagePreference ?? "Hinglish",
+        });
+        res.json({ ...osPlan, latencyMs: Date.now() - tStart });
+      } catch {
+        const message = error instanceof Error ? error.message : "Voice planning failed.";
+        res.status(500).json({ error: message, latencyMs: Date.now() - tStart });
+      }
     }
   });
 
@@ -825,10 +1422,10 @@ async function startServer() {
 
       const defaultStyle =
         lang === "hindi"
-          ? "Warm, calm, natural Indian female voice speaking clear, fluent Hindi with smooth conversational pacing"
+          ? "Poised, crystal-clear, warm Siri-style young Indian female voice speaking smooth, natural Hindi with balanced studio diction and zero robotic cadence"
           : lang === "hinglish"
-            ? "Warm, natural Indian female voice speaking fluent Hindi and Indian English smoothly without artificial pauses"
-            : "Warm, natural Indian English female assistant speaking clearly with smooth conversational rhythm";
+            ? "Poised, crystal-clear, warm Siri-style young Indian female voice speaking fluent Hindi and English smoothly like Apple Siri without artificial pauses"
+            : "Poised, crystal-clear, warm Siri-style young female voice with crisp studio diction and natural conversational inflection";
 
       const style =
         typeof styleHint === "string" && styleHint.trim()
@@ -1169,6 +1766,7 @@ async function startServer() {
   });
 
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",

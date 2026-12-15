@@ -13,10 +13,13 @@ import android.speech.SpeechRecognizer
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.jarvis.operator.accessibility.JarvisAccessibilityService
+import com.jarvis.operator.admin.JarvisDeviceAdminReceiver
 import com.jarvis.operator.assistant.JarvisVoiceInteractionService
 
 enum class SetupActionType {
     RUNTIME_PERMISSION,
+    OPEN_DEVICE_ADMIN_SETTINGS,
+    OPEN_WRITE_SETTINGS,
     OPEN_NOTIFICATION_LISTENER_SETTINGS,
     OPEN_ACCESSIBILITY_SETTINGS,
     OPEN_BATTERY_OPTIMIZATION,
@@ -76,8 +79,18 @@ class PhoneSetupManager(private val context: Context) {
         val locationGranted = hasPerm(Manifest.permission.ACCESS_COARSE_LOCATION)
         val batteryUnrestricted = isIgnoringBatteryOptimizations()
         val defaultAssistant = isDefaultAssistant()
+        val deviceAdminActive = JarvisDeviceAdminReceiver.isAdminActive(context)
+        val writeSettingsGranted = Settings.System.canWrite(context)
 
         val items = listOf(
+            AndroidPermissionStatusItem(
+                id = "device_admin",
+                label = "Phone Administrator (Device Admin)",
+                granted = deviceAdminActive,
+                statusText = if (deviceAdminActive) "Active (Admin)" else "Not active",
+                explanation = "JARVIS ko official Android Device Administrator banane aur voice se phone lock karne ke liye.",
+                actionType = SetupActionType.OPEN_DEVICE_ADMIN_SETTINGS
+            ),
             AndroidPermissionStatusItem(
                 id = "microphone",
                 label = "Microphone",
@@ -138,12 +151,19 @@ class PhoneSetupManager(private val context: Context) {
             ),
             AndroidPermissionStatusItem(
                 id = "accessibility",
-                label = "Accessibility Service",
+                label = "Accessibility Screen Control",
                 granted = a11yEnabled,
                 statusText = if (a11yEnabled) "Enabled" else "Disabled",
-                explanation = "Optional: Sirf aapki anumati par screen text padhne aur supported buttons chalane ke liye.",
-                actionType = SetupActionType.OPEN_ACCESSIBILITY_SETTINGS,
-                optional = true
+                explanation = "Bolkar kisi bhi app mein Home, Back, Scroll, Screenshot aur Buttons click karne ke liye zaroori hai.",
+                actionType = SetupActionType.OPEN_ACCESSIBILITY_SETTINGS
+            ),
+            AndroidPermissionStatusItem(
+                id = "write_settings",
+                label = "System Brightness & Audio Control",
+                granted = writeSettingsGranted,
+                statusText = if (writeSettingsGranted) "Granted" else "Not granted",
+                explanation = "Voice se screen brightness kam/zyada karne ke liye system settings permission.",
+                actionType = SetupActionType.OPEN_WRITE_SETTINGS
             ),
             AndroidPermissionStatusItem(
                 id = "camera",
@@ -219,6 +239,13 @@ class PhoneSetupManager(private val context: Context) {
 
     fun buildSettingsIntent(actionType: SetupActionType): Intent? {
         return when (actionType) {
+            SetupActionType.OPEN_DEVICE_ADMIN_SETTINGS ->
+                JarvisDeviceAdminReceiver.createActivationIntent(context)
+            SetupActionType.OPEN_WRITE_SETTINGS ->
+                Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             SetupActionType.OPEN_NOTIFICATION_LISTENER_SETTINGS ->
                 Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             SetupActionType.OPEN_ACCESSIBILITY_SETTINGS ->
@@ -268,10 +295,12 @@ class PhoneSetupManager(private val context: Context) {
         val snapshot = scanAllPermissionsAndCapabilities()
         return snapshot.permissions.filter {
             !it.granted && it.actionType in listOf(
+                SetupActionType.OPEN_DEVICE_ADMIN_SETTINGS,
+                SetupActionType.OPEN_ACCESSIBILITY_SETTINGS,
+                SetupActionType.OPEN_WRITE_SETTINGS,
                 SetupActionType.OPEN_BATTERY_OPTIMIZATION,
                 SetupActionType.OPEN_NOTIFICATION_LISTENER_SETTINGS,
-                SetupActionType.REQUEST_DEFAULT_ASSISTANT,
-                SetupActionType.OPEN_ACCESSIBILITY_SETTINGS
+                SetupActionType.REQUEST_DEFAULT_ASSISTANT
             )
         }
     }

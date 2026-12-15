@@ -57,6 +57,16 @@ object LocalFastCommandRouter {
             return LocalFastAction("local_instant_reply", mapOf("reply" to "अभी $fmt हो रहे हैं।"))
         }
 
+        // Instant bare self-call / dialer prompt: "mujhe call lagao"
+        if (Regex("^(mujhe|me|myself)?\\s*(call\\s*(lagao|karo|kijiye)|कॉल\\s*(लगाओ|करो|कीजिए))[!.\\s]*$", RegexOption.IGNORE_CASE).matches(trimmed)) {
+            return LocalFastAction("place_phone_call", mapOf("recipientQuery" to "mujhe"))
+        }
+
+        // Instant bare self-call / dialer prompt: "mujhe call lagao"
+        if (Regex("^(mujhe|me|myself)?\\s*(call\\s*(lagao|karo|kijiye)|कॉल\\s*(लगाओ|करो|कीजिए))[!.\\s]*$", RegexOption.IGNORE_CASE).matches(trimmed)) {
+            return LocalFastAction("place_phone_call", mapOf("recipientQuery" to "mujhe"))
+        }
+
         // Battery check
         if ((lower.contains("battery") || lower.contains("बैटरी")) &&
             (lower.contains("kitni") || lower.contains("percent") || lower.contains("status") ||
@@ -86,6 +96,49 @@ object LocalFastCommandRouter {
             if (dir != null) {
                 return LocalFastAction("control_volume", mapOf("direction" to dir, "stream" to "media"))
             }
+        }
+
+        // Phone Administrator & System Navigation Controls (Lock, Home, Back, Recents, Notifications, Screenshot, Brightness, Scroll)
+        if (lower.contains("administrator") || lower.contains("device admin") ||
+            (lower.contains("admin") && (lower.contains("banao") || lower.contains("bana") || lower.contains("activate") || lower.contains("permission") || lower.contains("on")))
+        ) {
+            return LocalFastAction("open_device_admin_setup", emptyMap())
+        }
+        if ((lower.contains("lock") || lower.contains("लॉक")) &&
+            (lower.contains("phone") || lower.contains("screen") || lower.contains("फ़ोन") || lower.contains("फोन") || lower.contains("स्क्रीन") || lower == "lock karo")
+        ) {
+            return LocalFastAction("system_global_action", mapOf("actionType" to "lock_screen"))
+        }
+        if (lower.contains("screenshot") || lower.contains("स्क्रीनशॉट")) {
+            return LocalFastAction("system_global_action", mapOf("actionType" to "screenshot"))
+        }
+        if (lower == "back karo" || lower == "go back" || lower.contains("peeche jao") || lower.contains("वापस जाओ") || lower.contains("बैक करो")) {
+            return LocalFastAction("system_global_action", mapOf("actionType" to "back"))
+        }
+        if (lower.contains("home screen") || lower == "go home" || lower == "home jao" || lower.contains("होम स्क्रीन")) {
+            return LocalFastAction("system_global_action", mapOf("actionType" to "home"))
+        }
+        if (lower.contains("recent apps") || lower.contains("recents") || lower.contains("रीसेंट ऐप्स")) {
+            return LocalFastAction("system_global_action", mapOf("actionType" to "recents"))
+        }
+        if (lower.contains("quick settings") || lower.contains("क्विक सेटिंग्स")) {
+            return LocalFastAction("system_global_action", mapOf("actionType" to "quick_settings"))
+        }
+        if (lower.contains("notification panel") || lower.contains("notification bar") || lower.contains("नोटिफिकेशन पैनल")) {
+            return LocalFastAction("system_global_action", mapOf("actionType" to "notifications"))
+        }
+        if (lower.contains("brightness") || lower.contains("रोशनी") || lower.contains("ब्राइटनेस")) {
+            val dir = when {
+                lower.contains("full") || lower.contains("max") || lower.contains("zyada") -> "full"
+                lower.contains("min") || lower.contains("zero") -> "low"
+                lower.contains("kam") || lower.contains("down") || lower.contains("decrease") || lower.contains("कम") -> "down"
+                else -> "up"
+            }
+            return LocalFastAction("control_brightness", mapOf("direction" to dir))
+        }
+        if (lower.contains("scroll") || lower.contains("स्क्रॉल")) {
+            val dir = if (lower.contains("up") || lower.contains("upar") || lower.contains("ऊपर")) "up" else "down"
+            return LocalFastAction("device_scroll", mapOf("direction" to dir))
         }
 
         if (deferKeywords.any { lower.contains(it) }) return null
@@ -124,9 +177,12 @@ object LocalFastCommandRouter {
             }
         }
 
-        // Direct app / camera / gallery launch
+        // Direct app / dialer / camera / gallery launch
         val isOpen = lower.contains("kholo") || lower.contains("open") || lower.contains("launch") || lower.contains("chalao") || lower.contains("खोलो")
         if (isOpen) {
+            if (lower.contains("phone") || lower.contains("dialer") || lower.contains("फ़ोन") || lower.contains("फोन")) {
+                return LocalFastAction("open_phone_dialer", emptyMap())
+            }
             if (lower.contains("gallery") || lower.contains("photos") || lower.contains("गैलरी") || lower.contains("फोटो")) {
                 return LocalFastAction("open_gallery", mapOf("filter" to "all"))
             }

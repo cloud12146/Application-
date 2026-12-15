@@ -4,4 +4,6 @@
     <string name="accessibility_service_label">JARVIS Screen Operator</string>
     <string name="accessibility_service_description">Optional user-controlled assistant that reads visible labels and enters text only when you issue an explicit JARVIS command. Never collects passwords, OTPs, or banking data.</string>
     <string name="notification_service_label">JARVIS Notification Reader</string>
+    <string name="device_admin_label">JARVIS Phone Administrator</string>
+    <string name="device_admin_description">Allows voice-triggered screen lock and owner-authorized device control via Android DevicePolicyManager.</string>
 </resources>

@@ -99,13 +99,13 @@ export const PermissionDashboard: React.FC<PermissionDashboardProps> = ({
                 >
                   {item.status}
                 </span>
-                {item.canRequestInBrowser && !ok && (
+                {item.canRequestInBrowser && (!ok || item.id === "media_files") && (
                   <button
                     type="button"
                     onClick={() => onRequestBrowserPermission(item.id)}
                     className="px-2.5 py-1 rounded-lg border border-blue-500/40 text-blue-600 dark:text-cyan-400 hover:bg-blue-500/10 whitespace-nowrap"
                   >
-                    Grant
+                    {item.id === "media_files" ? (ok ? "Add Photos" : "Choose Photos") : "Grant"}
                   </button>
                 )}
               </div>

@@ -40,9 +40,9 @@ import kotlin.coroutines.resume
 import kotlin.math.sqrt
 
 enum class FemaleVoiceOption(val displayName: String, val apiVoice: String) {
-    AUTO("Auto · Best Tested Hindi/Hinglish (Neural)", "auto"),
+    AUTO("Auto · Kore Siri-Style Female (Neural)", "Kore"),
+    GEMINI_KORE("Kore · Crisp Siri-Style Female (Neural)", "Kore"),
     GEMINI_ZEPHYR("Zephyr · Warm Natural Indian Female (Neural)", "Zephyr"),
-    GEMINI_KORE("Kore · Clear Professional Female (Neural)", "Kore"),
     OFFLINE_DEVICE("Device Offline Female (hi-IN / en-IN)", "offline")
 }
 
@@ -54,7 +54,7 @@ data class TtsEngineDiagnostics(
 
 /**
  * Module 4: Natural Indian Female Neural Voice Engine (Zero Overlap, Sentence-Buffered, Real Output RMS)
- * - Primary: Google Gemini Neural TTS (gemini-3.8-flash-tts, auto fallback to flash-lite-tts)
+ * - Primary: Google Gemini Neural TTS (Kore poised Siri-style diction + Zephyr warm fallback)
  * - Offline Fallback: Android TextToSpeech with best available hi-IN / en-IN female voice
  * - Real-time Visualizer RMS capture on MediaPlayer audioSessionId so Orb waves match actual voice output
  * - Pre-fetches next sentence while playing current sentence; locks voice identity per turn
@@ -64,7 +64,7 @@ class FemaleVoiceEngine(private val context: Context) : TextToSpeech.OnInitListe
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(7, TimeUnit.SECONDS)
         .writeTimeout(4, TimeUnit.SECONDS)
         .build()
 
@@ -262,33 +262,40 @@ class FemaleVoiceEngine(private val context: Context) : TextToSpeech.OnInitListe
                 put("voiceName", voiceName)
             }.toString()
 
-            val request = Request.Builder()
-                .url("${BuildConfig.JARVIS_PROXY_BASE_URL}/api/jarvis/tts")
-                .post(bodyJson.toRequestBody("application/json".toMediaType()))
-                .build()
+            val candidateUrls = listOf(
+                BuildConfig.JARVIS_PROXY_BASE_URL,
+                BuildConfig.JARVIS_DEV_PROXY_BASE_URL
+            ).distinct()
 
-            runCatching {
-                val call = httpClient.newCall(request)
-                activeCall = call
-                call.execute().use { resp ->
-                    if (resp.code == 429 || resp.code == 503) {
-                        neuralTtsCooldownUntilMs = SystemClock.elapsedRealtime() + 10 * 60 * 1000L
-                        return@runCatching null
+            for (baseUrl in candidateUrls) {
+                val request = Request.Builder()
+                    .url("$baseUrl/api/jarvis/tts")
+                    .post(bodyJson.toRequestBody("application/json".toMediaType()))
+                    .build()
+
+                val res = runCatching {
+                    val call = httpClient.newCall(request)
+                    activeCall = call
+                    call.execute().use { resp ->
+                        if (resp.code == 429) {
+                            neuralTtsCooldownUntilMs = SystemClock.elapsedRealtime() + 10 * 60 * 1000L
+                            return@runCatching null
+                        }
+                        if (!resp.isSuccessful) return@runCatching null
+                        val raw = resp.body?.string() ?: return@runCatching null
+                        val json = JSONObject(raw)
+                        val base64Audio = json.optString("audioBase64", "")
+                        val resolved = json.optString("voiceName", voiceName)
+                        if (base64Audio.isBlank()) return@runCatching null
+                        val bytes = Base64.decode(base64Audio, Base64.DEFAULT)
+                        val out = File(context.cacheDir, "jarvis_tts_${System.currentTimeMillis()}.wav")
+                        out.writeBytes(bytes)
+                        out to resolved
                     }
-                    if (!resp.isSuccessful) return@runCatching null
-                    val raw = resp.body?.string() ?: return@runCatching null
-                    val json = JSONObject(raw)
-                    val base64Audio = json.optString("audioBase64", "")
-                    val resolved = json.optString("voiceName", voiceName)
-                    if (base64Audio.isBlank()) return@runCatching null
-                    val bytes = Base64.decode(base64Audio, Base64.DEFAULT)
-                    val out = File(context.cacheDir, "jarvis_tts_${System.currentTimeMillis()}.wav")
-                    out.writeBytes(bytes)
-                    out to resolved
-                }
-            }.onFailure {
-                neuralTtsCooldownUntilMs = SystemClock.elapsedRealtime() + 2 * 60 * 1000L
-            }.getOrNull()
+                }.getOrNull()
+                if (res != null) return@withContext res
+            }
+            null
         }
 
     private fun attachVisualizer(audioSessionId: Int) {

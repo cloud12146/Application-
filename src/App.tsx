@@ -1,12 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Download,
   Moon,
-  ScanText,
-  Settings,
   ShieldAlert,
+  SlidersHorizontal,
   Sun,
-  Volume2,
 } from "lucide-react";
 import {
   INITIAL_DOCUMENTS,
@@ -26,6 +23,7 @@ import {
 import {
   classifyVoiceConfirmation,
   routeLocalFastCommand,
+  runClientOpenSourceFallback,
 } from "./engines/localFastRouter";
 import {
   getAvailableOfflineIndianVoices,
@@ -91,7 +89,7 @@ export default function App() {
   const [healthStatus, setHealthStatus] = useState<HealthStatus>({
     status: "checking",
     provider: "Google Gemini",
-    model: "gemini-4-hydrogen",
+    model: "gemini-3.5-flash-lite",
     ttsModel: "gemini-3.8-flash-tts",
     geminiAuthenticated: false,
   });
@@ -117,7 +115,9 @@ export default function App() {
   const [rawContacts] = useState(INITIAL_RAW_CONTACTS);
   const [apps] = useState(INITIAL_INSTALLED_APPS);
   const [notifications] = useState(INITIAL_NOTIFICATIONS);
-  const [photos] = useState(INITIAL_GALLERY_PHOTOS);
+  const [photos, setPhotos] = useState(INITIAL_GALLERY_PHOTOS);
+  const [userPhotosCount, setUserPhotosCount] = useState(0);
+  const [showPhotoGrantCard, setShowPhotoGrantCard] = useState(false);
   const [documents] = useState(INITIAL_DOCUMENTS);
 
   const [memory, setMemory] = useState<PersonalMemoryState>(() => {
@@ -141,6 +141,8 @@ export default function App() {
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const ocrFileInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryFileInputRef = useRef<HTMLInputElement | null>(null);
+  const userCoordsRef = useRef<{ lat: number; lon: number } | null>(null);
   const planAbortRef = useRef<AbortController | null>(null);
   const restartTimerRef = useRef<number | null>(null);
   const interruptTimerRef = useRef<number | null>(null);
@@ -151,6 +153,9 @@ export default function App() {
   const isSpeakingRef = useRef<boolean>(false);
   const isThinkingRef = useRef<boolean>(false);
   const mountedRef = useRef<boolean>(true);
+  const activeTurnStartRef = useRef<number>(0);
+  const lastSpokenReplyRef = useRef<string>("");
+  const lastSpokenAtRef = useRef<number>(0);
   const languagePrefRef = useRef<string>(languagePreference);
   languagePrefRef.current = languagePreference;
 
@@ -176,7 +181,7 @@ export default function App() {
       setHealthStatus({
         status: "error",
         provider: "Google Gemini",
-        model: "gemini-4-hydrogen",
+        model: "gemini-3.5-flash-lite",
         ttsModel: "gemini-3.8-flash-lite-tts",
         geminiAuthenticated: false,
         error: err instanceof Error ? err.message : "Backend /health unreachable.",
@@ -261,6 +266,8 @@ export default function App() {
     rec.maxAlternatives = 1;
 
     rec.onaudiostart = () => {
+      if (!mountedRef.current || isSpeakingRef.current || isThinkingRef.current) return;
+      setOrbState(isPausedByVoiceRef.current ? "paused" : "listening");
       if (!isPausedByVoiceRef.current) setAudioLevel(0.14);
     };
     rec.onsoundstart = () => {
@@ -292,6 +299,9 @@ export default function App() {
         );
         return;
       }
+      if (event.error === "audio-capture") {
+        setOrbState("paused");
+      }
     };
 
     rec.onend = () => {
@@ -310,10 +320,13 @@ export default function App() {
     };
 
     recognitionRef.current = rec;
-    setOrbState(isPausedByVoiceRef.current ? "paused" : "listening");
+    if (isPausedByVoiceRef.current) {
+      setOrbState("paused");
+    }
     try {
       rec.start();
     } catch {
+      setOrbState("paused");
       restartTimerRef.current = window.setTimeout(() => {
         startAlwaysOnListening();
       }, 280);
@@ -355,7 +368,18 @@ export default function App() {
       .catch(() => {});
     navigator.permissions
       ?.query({ name: "geolocation" as PermissionName })
-      .then((res) => setLocationPermissionState(res.state))
+      .then((res) => {
+        setLocationPermissionState(res.state);
+        if (res.state === "granted" && "geolocation" in navigator) {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => {
+              userCoordsRef.current = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+            },
+            () => {},
+            { timeout: 4000, maximumAge: 300000 }
+          );
+        }
+      })
       .catch(() => {});
   }, [startAlwaysOnListening, stopMicAndRecognition]);
 
@@ -433,6 +457,13 @@ export default function App() {
   const phonePermissions: PhonePermissionItem[] = useMemo(
     () => [
       {
+        id: "device_admin",
+        label: "Phone Administrator (Device Admin)",
+        status: "Android APK Only",
+        requiredFor: "Voice screen lock & system-wide Android phone control",
+        detail: "Browser cannot become Android Device Admin. Install the Android 15 APK from Android Source tab to activate DevicePolicyManager & Accessibility.",
+      },
+      {
         id: "microphone",
         label: "Microphone (Always-On Foreground)",
         status: micPermissionState === "granted" ? "Granted" : "Not granted",
@@ -495,10 +526,14 @@ export default function App() {
       },
       {
         id: "media_files",
-        label: "Photos, Video & Files",
-        status: "Available",
-        requiredFor: "Gallery search, PDF creation & image OCR",
-        detail: "File picker ready here; READ_MEDIA_IMAGES/VIDEO guided on Android 15.",
+        label: "Photos, Video & Gallery",
+        status: userPhotosCount > 0 ? "Granted" : "Not granted",
+        requiredFor: "Phone gallery access, photo reading & OCR",
+        detail:
+          userPhotosCount > 0
+            ? `${userPhotosCount} phone photo(s) connected in this browser; READ_MEDIA_IMAGES guided in Android 15 APK.`
+            : "Tap Choose Photos in browser to grant photo access, or install Android 15 APK for direct Gallery permission.",
+        canRequestInBrowser: true,
       },
       {
         id: "bluetooth",
@@ -509,10 +544,10 @@ export default function App() {
       },
       {
         id: "location",
-        label: "Location (On-demand)",
+        label: "Location (Live Weather & Maps)",
         status: locationPermissionState === "granted" ? "Granted" : "Not granted",
-        requiredFor: "Only requested when a voice query explicitly needs location",
-        detail: "Browser Geolocation + Android ACCESS_COARSE_LOCATION (never polled in background).",
+        requiredFor: "Local weather for your city & location queries",
+        detail: "Browser Geolocation + Android ACCESS_COARSE_LOCATION.",
         canRequestInBrowser: true,
       },
       {
@@ -523,12 +558,15 @@ export default function App() {
         detail: "Requires foregroundServiceType=microphone while app is active; OS stops mic if restricted.",
       },
     ],
-    [micPermissionState, speechRecAvailable, notificationPermState, accessibilityEnabled, cameraPermissionState, locationPermissionState]
+    [micPermissionState, speechRecAvailable, notificationPermState, accessibilityEnabled, cameraPermissionState, locationPermissionState, userPhotosCount]
   );
 
   const requestBrowserPermission = async (id: string) => {
     try {
-      if (id === "microphone" && navigator.mediaDevices?.getUserMedia) {
+      if (id === "media_files") {
+        galleryFileInputRef.current?.click();
+        return;
+      } else if (id === "microphone" && navigator.mediaDevices?.getUserMedia) {
         stopMicAndRecognition();
         const s = await navigator.mediaDevices.getUserMedia({ audio: true });
         s.getTracks().forEach((t) => t.stop());
@@ -545,7 +583,8 @@ export default function App() {
       } else if (id === "location" && "geolocation" in navigator) {
         await new Promise<void>((resolve) => {
           navigator.geolocation.getCurrentPosition(
-            () => {
+            (pos) => {
+              userCoordsRef.current = { lat: pos.coords.latitude, lon: pos.coords.longitude };
               setLocationPermissionState("granted");
               resolve();
             },
@@ -583,7 +622,10 @@ export default function App() {
     if ("geolocation" in navigator && locationPermissionState !== "granted") {
       await new Promise<void>((resolve) => {
         navigator.geolocation.getCurrentPosition(
-          () => resolve(),
+          (pos) => {
+            userCoordsRef.current = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+            resolve();
+          },
           () => resolve(),
           { timeout: 5000 }
         );
@@ -643,6 +685,8 @@ export default function App() {
       stopMicAndRecognition();
 
       setLastSpokenReply(text);
+      lastSpokenReplyRef.current = text.trim().toLowerCase();
+      lastSpokenAtRef.current = Date.now();
       appendConversation("jarvis", text);
 
       speakWithNeuralFemaleVoice(
@@ -652,8 +696,12 @@ export default function App() {
           rate: speechRate,
           pitch: speechPitch,
           onAmplitude: setAudioLevel,
-          onFirstAudio: (firstAudioMs) => {
-            setLastLatency((prev) => (prev ? { ...prev, firstAudioMs } : prev));
+          onFirstAudio: (ttsPrepMs) => {
+            const totalFirstAudioMs =
+              activeTurnStartRef.current > 0
+                ? Math.max(1, Math.round(performance.now() - activeTurnStartRef.current))
+                : ttsPrepMs;
+            setLastLatency((prev) => (prev ? { ...prev, firstAudioMs: totalFirstAudioMs } : prev));
           },
         },
         () => setOrbState("speaking"),
@@ -664,7 +712,7 @@ export default function App() {
           if (restartTimerRef.current) window.clearTimeout(restartTimerRef.current);
           restartTimerRef.current = window.setTimeout(() => {
             startAlwaysOnListening();
-          }, 80);
+          }, 260);
         }
       );
     },
@@ -752,10 +800,59 @@ export default function App() {
         return;
       }
 
+      if (call.name === "place_phone_call" && call.args._confirmed !== true) {
+        const target = String(call.args.recipientQuery ?? "").trim();
+        const lowerTarget = target.toLowerCase();
+        const isSelfOrBlank =
+          !target || lowerTarget === "me" || lowerTarget === "myself" || lowerTarget === "mujhe" || lowerTarget === "self";
+        if (!isSelfOrBlank) {
+          const matches = searchContacts(target, indexedContacts, memory.aliases);
+          if (matches.length > 0) {
+            const person = matches[0];
+            const phone = person.numbers[0]?.normalized ?? "";
+            const prepRes = executeToolCallOnSimulator(
+              { ...call, args: { ...call.args, _confirmed: false } },
+              {
+                contacts: indexedContacts,
+                apps,
+                notifications,
+                photos,
+                documents,
+                memory,
+                lastActiveSender: workingSender,
+                accessibilityEnabled,
+              },
+              workingDevice
+            );
+            setDevice(prepRes.nextDevice);
+            setPendingConfirmation({
+              id: `conf_${Date.now()}`,
+              command: spokenCommand,
+              riskType: "outgoing_call",
+              reason: "Outgoing phone calls require owner confirmation before dialing.",
+              summary: `Prepared call to ${person.displayName} (${phone}) via Phone Dialer.`,
+              candidates: matches.length > 1 ? matches : undefined,
+              plannedCalls: [{ ...call, args: { ...call.args, recipientQuery: person.displayName, _confirmed: true } }],
+            });
+            if (matches.length > 1) setSelectedCandidateId(matches[0].clusterId);
+            appendTaskLog({
+              command: spokenCommand,
+              toolName: call.name,
+              status: "AWAITING_TAP",
+              evidence: prepRes.evidence,
+            });
+            speakAndAutoResumeListening(prepRes.spokenResponse);
+            return;
+          }
+        }
+      }
+
       const patchedArgs =
         overrideRecipient && call.name === "resolve_and_send_whatsapp"
           ? { ...call.args, recipientQuery: overrideRecipient }
-          : call.args;
+          : overrideRecipient && call.name === "place_phone_call"
+            ? { ...call.args, recipientQuery: overrideRecipient, _confirmed: true }
+            : call.args;
 
       const result = executeToolCallOnSimulator(
         { ...call, args: patchedArgs },
@@ -783,6 +880,9 @@ export default function App() {
       if (result.requestOcrPicker) {
         ocrFileInputRef.current?.click();
       }
+      if (call.name === "open_device_admin_setup") {
+        setDrawerSection("permissions");
+      }
 
       appendTaskLog({
         command: spokenCommand,
@@ -801,8 +901,16 @@ export default function App() {
   const processSpokenUtterance = async (rawTranscript: string) => {
     const trimmed = rawTranscript.trim();
     if (!trimmed) return;
+    if (
+      Date.now() - lastSpokenAtRef.current < 4000 &&
+      lastSpokenReplyRef.current &&
+      trimmed.toLowerCase() === lastSpokenReplyRef.current
+    ) {
+      return;
+    }
 
     const turnStart = performance.now();
+    activeTurnStartRef.current = turnStart;
     const wakeAction = classifyWakeCommand(trimmed);
 
     // 1. Always process "Jarvis ruko" instantly
@@ -892,6 +1000,25 @@ export default function App() {
       }
     }
 
+    // Photo / Gallery access request handler (browser requires one user tap to open Android photo picker)
+    if (
+      /(photo|photos|gallery|tasveer|फोटो|गैलरी).*(access|permission|permisson|kese|kaise|dena|do|chahiye|select|choose|jodo|jodne|grant)|((access|permission).*(photo|photos|gallery|फोटो|गैलरी))/i.test(
+        safeCmd
+      )
+    ) {
+      appendConversation("user", safeCmd);
+      setShowPhotoGrantCard(true);
+      try {
+        galleryFileInputRef.current?.click();
+      } catch {
+        // Chrome blocks programmatic file picker without user tap; card below handles tap cleanly
+      }
+      speakAndAutoResumeListening(
+        "फ़ोन के फोटो देने के लिए नीचे 'Choose Photos' बटन पर टैप करें, या ऊपर सेटिंग्स में Photos के आगे Grant दबाएँ।"
+      );
+      return;
+    }
+
     // On-device Fast-Path (< 2ms)
     const fastMatch = routeLocalFastCommand(safeCmd, apps, Boolean(pendingRecipient));
     if (fastMatch) {
@@ -914,7 +1041,7 @@ export default function App() {
     const planTimeoutId = window.setTimeout(() => {
       planTimedOut = true;
       controller.abort();
-    }, 8000);
+    }, 15000);
 
     try {
       const response = await fetch("/api/jarvis/plan", {
@@ -930,6 +1057,7 @@ export default function App() {
           pendingRecipient,
           pendingChannel,
           conversationHistory: memory.conversationHistory.slice(0, 6),
+          userCoords: userCoordsRef.current,
         }),
       });
       window.clearTimeout(planTimeoutId);
@@ -994,13 +1122,26 @@ export default function App() {
     } catch (err) {
       window.clearTimeout(planTimeoutId);
       isThinkingRef.current = false;
-      if (err instanceof DOMException && err.name === "AbortError") {
-        if (planTimedOut) {
-          speakAndAutoResumeListening("नेटवर्क थोड़ा धीमा है, कृपया दोबारा बोलिए।");
-        }
+      if (err instanceof DOMException && err.name === "AbortError" && !planTimedOut) {
         return;
       }
-      speakAndAutoResumeListening("अभी Gemini सर्वर से संपर्क नहीं हो पा रहा है।");
+      const fallback = await runClientOpenSourceFallback(
+        safeCmd,
+        apps,
+        pendingRecipient,
+        pendingChannel
+      );
+      setLastLatency({
+        route: "local",
+        responseMs: Math.round(performance.now() - turnStart),
+        firstAudioMs: null,
+        model: fallback.model,
+      });
+      if (fallback.calls.length > 0) {
+        executeCalls(safeCmd, fallback.calls, fallback.replyText);
+      } else {
+        speakAndAutoResumeListening(fallback.replyText);
+      }
     }
   };
 
@@ -1041,36 +1182,114 @@ export default function App() {
     }
   };
 
-  const isGeminiReady = healthStatus.status === "ok" && healthStatus.geminiAuthenticated;
-  const currentVoiceLabel = VOICE_OPTIONS.find((v) => v.id === voiceOption)?.label ?? voiceOption;
+  const handleGalleryPhotosSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
+    e.target.value = "";
+    setShowPhotoGrantCard(false);
+
+    const newItems = files.map((file, idx) => ({
+      id: `user_photo_${Date.now()}_${idx}`,
+      filename: file.name,
+      dateBucket: "today" as const,
+      takenAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      resolution: `${Math.max(1, Math.round(file.size / 1024))} KB`,
+      subject: `Phone Photo (${file.name})`,
+    }));
+
+    setPhotos((prev) => [...newItems, ...prev]);
+    setUserPhotosCount((c) => c + files.length);
+
+    const first = files[0];
+    isThinkingRef.current = true;
+    stopMicAndRecognition();
+    setOrbState("thinking");
+    try {
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const resultStr = String(reader.result ?? "");
+        const base64 = resultStr.includes(",") ? resultStr.split(",")[1] : resultStr;
+        const resp = await fetch("/api/jarvis/ocr", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ imageBase64: base64, mimeType: first.type || "image/jpeg" }),
+        });
+        const data = await resp.json();
+        const summary = resp.ok && data.extractedSummary
+          ? data.extractedSummary
+          : `${first.name} लोड हो गया है।`;
+        setDevice((prev) => ({
+          ...prev,
+          activeScreen: "ocr_viewer",
+          activePackage: "com.jarvis.operator",
+          ocrState: { sourceName: first.name, extractedText: summary },
+        }));
+        appendTaskLog({
+          command: `Grant phone photo access (${files.length})`,
+          toolName: "gallery_photo_access",
+          status: "VERIFIED",
+          evidence: `Indexed ${files.length} phone photo(s); analyzed ${first.name}.`,
+        });
+        speakAndAutoResumeListening(
+          files.length === 1
+            ? `फोटो जुड़ गया है। इसमें है: ${summary}`
+            : `${files.length} फोटो जुड़ गए हैं। पहले फोटो में: ${summary}`
+        );
+      };
+      reader.readAsDataURL(first);
+    } catch {
+      isThinkingRef.current = false;
+      speakAndAutoResumeListening(`${files.length} फोटो गैलरी में जुड़ गए हैं।`);
+    }
+  };
 
   const statusHeadline =
     orbState === "listening"
-      ? "Listening..."
+      ? "Listening"
       : orbState === "paused"
-        ? 'Paused · Say "Jarvis suno" to resume'
+        ? 'Say "Jarvis suno"'
         : orbState === "thinking"
-          ? "Thinking with Gemini..."
+          ? "Thinking"
           : orbState === "speaking"
-            ? 'Speaking · Say "Jarvis ruko" to stop'
+            ? "Speaking"
             : orbState === "interrupted"
-              ? "Interrupted · Resuming listening..."
-              : "Microphone Permission Required";
+              ? "Stopped"
+              : "Microphone needed";
+
+  const isEdgeActive =
+    orbState === "listening" || orbState === "thinking" || orbState === "speaking";
 
   return (
     <div
-      className={`min-h-screen flex flex-col transition-colors relative overflow-hidden ${
+      className={`min-h-[100dvh] flex flex-col transition-colors relative overflow-hidden ${
         darkMode
-          ? "bg-[#050812] text-slate-100"
-          : "bg-[#F4F7FC] text-slate-900"
+          ? "bg-[#000000] text-white"
+          : "bg-[#F5F7FB] text-slate-900"
       }`}
     >
-      <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
+      {/* Apple Siri Screen-Perimeter Edge Glow */}
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none fixed inset-0 transition-opacity duration-500 ${
+          isEdgeActive ? "opacity-100 animate-siri-edge" : orbState === "interrupted" ? "opacity-80" : "opacity-25"
+        }`}
+      >
         <div
-          className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[560px] h-[560px] rounded-full blur-[120px] transition-opacity duration-700 ${
-            darkMode
-              ? "bg-gradient-to-tr from-blue-700/20 via-violet-600/20 to-cyan-500/20 opacity-90"
-              : "bg-gradient-to-tr from-blue-400/20 via-violet-400/15 to-cyan-400/20 opacity-80"
+          className={`absolute inset-0 ${
+            orbState === "interrupted"
+              ? "shadow-[inset_0_0_90px_18px_rgba(244,63,94,0.28)]"
+              : darkMode
+                ? "shadow-[inset_0_0_95px_18px_rgba(56,189,248,0.22),inset_0_0_160px_28px_rgba(139,92,246,0.18)]"
+                : "shadow-[inset_0_0_85px_16px_rgba(59,130,246,0.16),inset_0_0_140px_24px_rgba(139,92,246,0.12)]"
+          }`}
+        />
+        <div
+          className={`absolute -bottom-24 left-1/2 -translate-x-1/2 w-[min(92vw,680px)] h-64 rounded-full blur-[110px] transition-opacity duration-700 ${
+            orbState === "interrupted"
+              ? "bg-gradient-to-r from-rose-500/35 via-fuchsia-500/25 to-violet-500/35"
+              : darkMode
+                ? "bg-gradient-to-r from-cyan-500/28 via-violet-500/28 to-fuchsia-500/25"
+                : "bg-gradient-to-r from-cyan-400/20 via-violet-400/18 to-fuchsia-400/18"
           }`}
         />
       </div>
@@ -1082,120 +1301,114 @@ export default function App() {
         className="hidden"
         onChange={handleOcrFileSelected}
       />
+      <input
+        ref={galleryFileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={handleGalleryPhotosSelected}
+      />
 
-      {/* Top Bar Contract: 3 single-line zones */}
-      <header className="relative z-10 h-14 px-6 border-b border-slate-200/80 dark:border-slate-800/70 backdrop-blur-md bg-white/70 dark:bg-[#060A14]/70 flex items-center justify-between gap-8 shrink-0">
-        <span className="text-base font-bold tracking-tight whitespace-nowrap shrink-0">
-          JARVIS AI
-        </span>
-
-        <nav className="hidden md:flex items-center gap-6 text-xs font-medium text-slate-600 dark:text-slate-300">
-          <button type="button" onClick={() => setDrawerSection("device")} className="min-h-[44px] hover:text-slate-900 dark:hover:text-white whitespace-nowrap shrink-0">
-            Phone State
-          </button>
-          <button type="button" onClick={() => setDrawerSection("permissions")} className="min-h-[44px] hover:text-slate-900 dark:hover:text-white whitespace-nowrap shrink-0">
-            Permissions
-          </button>
-          <button type="button" onClick={() => setDrawerSection("contacts")} className="min-h-[44px] hover:text-slate-900 dark:hover:text-white whitespace-nowrap shrink-0">
-            Contacts
-          </button>
-          <button type="button" onClick={() => setDrawerSection("apps")} className="min-h-[44px] hover:text-slate-900 dark:hover:text-white whitespace-nowrap shrink-0">
-            Apps
-          </button>
-          <button type="button" onClick={() => setDrawerSection("settings")} className="min-h-[44px] hover:text-slate-900 dark:hover:text-white whitespace-nowrap shrink-0">
-            Settings
-          </button>
-        </nav>
-
-        <a
-          href="/api/android-project/download"
-          download="jarvis-ai-android15-cph2467.zip"
-          className="px-3.5 py-2 min-h-[44px] text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-500 text-white transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
+      {/* Quiet Top-Right Corner Controls */}
+      <div className="relative z-20 flex items-center justify-end gap-2 px-5 pt-4">
+        <button
+          type="button"
+          onClick={() => setDarkMode((d) => !d)}
+          aria-label="Toggle Light and Dark Mode"
+          className={`w-11 h-11 rounded-full backdrop-blur-xl inline-flex items-center justify-center transition-colors ${
+            darkMode
+              ? "bg-white/8 hover:bg-white/14 text-white/80"
+              : "bg-slate-900/6 hover:bg-slate-900/12 text-slate-700"
+          }`}
         >
-          <Download className="w-3.5 h-3.5" />
-          Download Android Source
-        </a>
-      </header>
+          {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+        </button>
+        <button
+          type="button"
+          onClick={() => setDrawerSection("settings")}
+          aria-label="Open Controls and Phone Settings"
+          className={`w-11 h-11 rounded-full backdrop-blur-xl inline-flex items-center justify-center transition-colors ${
+            darkMode
+              ? "bg-white/8 hover:bg-white/14 text-white/80"
+              : "bg-slate-900/6 hover:bg-slate-900/12 text-slate-700"
+          }`}
+        >
+          <SlidersHorizontal className="w-4 h-4" />
+        </button>
+      </div>
 
-      {/* Pure Hands-Free Full-Screen Orb Interface (ZERO manual talk buttons / ZERO demo inputs) */}
-      <main className="relative z-10 flex-1 flex flex-col items-center justify-between px-6 py-6 max-w-4xl w-full mx-auto">
-        <div className="w-full flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-400">
-          <div className="flex items-center gap-2">
-            <Volume2 className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
-            <span>{currentVoiceLabel}</span>
-            <span aria-hidden="true">·</span>
-            <span className={isGeminiReady ? "text-emerald-600 dark:text-emerald-400 font-medium" : "text-amber-600 dark:text-amber-400 font-medium"}>
-              {healthStatus.status === "checking"
-                ? "Checking Gemini..."
-                : isGeminiReady
-                  ? `Gemini Ready (${healthStatus.model})`
-                  : `Gemini: ${healthStatus.status}`}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => ocrFileInputRef.current?.click()}
-              className="px-3 min-h-[44px] rounded-xl border border-slate-300/80 dark:border-slate-700/80 bg-white/60 dark:bg-slate-900/50 backdrop-blur-md text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <ScanText className="w-3.5 h-3.5" />
-              Scan Image (OCR)
-            </button>
-            <button
-              type="button"
-              onClick={() => setDrawerSection("settings")}
-              aria-label="Open Voice Settings"
-              className="w-11 h-11 rounded-xl border border-slate-300/80 dark:border-slate-700/80 bg-white/60 dark:bg-slate-900/50 backdrop-blur-md text-slate-700 dark:text-slate-200 inline-flex items-center justify-center"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setDarkMode((d) => !d)}
-              aria-label="Toggle Light and Dark Mode"
-              className="w-11 h-11 rounded-xl border border-slate-300/80 dark:border-slate-700/80 bg-white/60 dark:bg-slate-900/50 backdrop-blur-md text-slate-700 dark:text-slate-200 inline-flex items-center justify-center"
-            >
-              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-          </div>
-        </div>
-
-        {/* Centerpiece Non-Clickable Glassmorphic Siri-Inspired AI Orb */}
-        <div className="flex flex-col items-center text-center space-y-6 my-auto py-4">
-          <SiriVoiceOrb orbState={orbState} audioLevel={audioLevel} darkMode={darkMode} />
-
-          <div className="space-y-2.5 max-w-xl px-6 py-4 rounded-2xl border border-white/50 dark:border-white/10 bg-white/60 dark:bg-slate-900/45 backdrop-blur-xl shadow-sm">
-            <p className="text-sm font-semibold text-blue-600 dark:text-cyan-400">
-              {statusHeadline}
-            </p>
+      {/* Pure Full-Screen Hands-Free Apple Siri Stage (ZERO manual talk buttons / ZERO boxes) */}
+      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 pb-10 max-w-3xl w-full mx-auto text-center">
+        <div className="flex flex-col items-center space-y-6 w-full">
+          {/* Open Floating Siri Transcript & Reply directly on canvas */}
+          <div className="min-h-[108px] flex flex-col items-center justify-end space-y-3 max-w-xl px-2">
             {lastHeardText && (
-              <p className="text-sm text-slate-600 dark:text-slate-400">
+              <p
+                className={`text-base sm:text-lg font-normal leading-snug text-balance ${
+                  darkMode ? "text-white/55" : "text-slate-500"
+                }`}
+              >
                 “{lastHeardText}”
               </p>
             )}
-            <h1 className="text-lg md:text-xl font-medium text-slate-900 dark:text-slate-100 leading-relaxed text-balance">
+            <h1
+              className={`text-2xl sm:text-3xl font-medium tracking-tight leading-snug text-balance ${
+                darkMode ? "text-white" : "text-slate-900"
+              }`}
+            >
               {lastSpokenReply}
             </h1>
           </div>
 
+          <SiriVoiceOrb orbState={orbState} audioLevel={audioLevel} darkMode={darkMode} />
+
+          <p
+            className={`text-xs font-medium tracking-wide ${
+              orbState === "permission_required"
+                ? "text-amber-500"
+                : orbState === "interrupted"
+                  ? "text-rose-400"
+                  : darkMode
+                    ? "text-white/50"
+                    : "text-slate-500"
+            }`}
+          >
+            {statusHeadline}
+          </p>
+
+          {showPhotoGrantCard && (
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => galleryFileInputRef.current?.click()}
+                className="px-5 min-h-[44px] rounded-full bg-white text-slate-950 font-semibold text-sm shadow-lg hover:bg-white/90 transition-colors"
+              >
+                Choose Photos from Phone
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPhotoGrantCard(false)}
+                className="px-4 min-h-[44px] rounded-full bg-white/10 hover:bg-white/16 text-white/80 text-xs font-medium transition-colors"
+              >
+                Close
+              </button>
+            </div>
+          )}
+
           {micWarning && (
-            <div className="max-w-lg p-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 leading-relaxed space-y-2.5">
+            <div className="max-w-md p-4 rounded-2xl border border-amber-500/35 bg-amber-500/10 backdrop-blur-xl text-xs text-amber-700 dark:text-amber-200 leading-relaxed space-y-3">
               <p>{micWarning}</p>
               <button
                 type="button"
                 onClick={applyAllBrowserPermissions}
-                className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium"
+                className="px-4 min-h-[44px] rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold transition-colors"
               >
-                Apply All Browser Permissions
+                Allow Microphone &amp; Permissions
               </button>
             </div>
           )}
         </div>
-
-        <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center pb-1">
-          Always-on hands-free voice · Say &quot;Jarvis ruko&quot; to interrupt, &quot;Jarvis so jao&quot; to pause, or &quot;Jarvis suno&quot; to resume
-        </p>
       </main>
 
       <VoiceInspectorDrawer
@@ -1256,6 +1469,10 @@ export default function App() {
         probingVoice={probingVoice}
         onRunVoiceProbe={handleRunVoiceProbe}
         lastLatency={lastLatency}
+        onTriggerOcr={() => {
+          setDrawerSection("none");
+          ocrFileInputRef.current?.click();
+        }}
       />
 
       <PhoneSetupWizard

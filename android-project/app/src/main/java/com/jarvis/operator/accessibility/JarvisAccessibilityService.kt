@@ -131,6 +131,35 @@ class JarvisAccessibilityService : AccessibilityService() {
         return scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
     }
 
+    fun scrollBackward(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val scrollable = findNodeRecursive(root) { it.isScrollable } ?: return false
+        return scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+    }
+
+    fun performSystemNavigation(actionType: String): Boolean {
+        val code = when (actionType.lowercase()) {
+            "home" -> GLOBAL_ACTION_HOME
+            "back" -> GLOBAL_ACTION_BACK
+            "recents" -> GLOBAL_ACTION_RECENTS
+            "notifications" -> GLOBAL_ACTION_NOTIFICATIONS
+            "quick_settings" -> GLOBAL_ACTION_QUICK_SETTINGS
+            "power_dialog" -> GLOBAL_ACTION_POWER_DIALOG
+            "lock_screen" -> if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                GLOBAL_ACTION_LOCK_SCREEN
+            } else {
+                return false
+            }
+            "screenshot" -> if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                GLOBAL_ACTION_TAKE_SCREENSHOT
+            } else {
+                return false
+            }
+            else -> return false
+        }
+        return performGlobalAction(code)
+    }
+
     private fun findNodeRecursive(
         node: AccessibilityNodeInfo?,
         predicate: (AccessibilityNodeInfo) -> Boolean

@@ -49,6 +49,13 @@ class JarvisEnginesTest {
 
         val (hindiSleepAction, _) = VoiceForegroundService.classifyWakePhrase("जार्विस सो जाओ")
         assertEquals(WakeCommandResult.ENTER_STANDBY, hindiSleepAction)
+
+        val (resumeAgainAction, resumeRem) = VoiceForegroundService.classifyWakePhrase("Jarvis dobara suno")
+        assertEquals(WakeCommandResult.ACTIVATE_LISTENING, resumeAgainAction)
+        assertEquals("", resumeRem)
+
+        val (hindiResumeAgain, _) = VoiceForegroundService.classifyWakePhrase("जार्विस दोबारा सुनो")
+        assertEquals(WakeCommandResult.ACTIVATE_LISTENING, hindiResumeAgain)
     }
 
     @Test
@@ -63,6 +70,9 @@ class JarvisEnginesTest {
         val waOpen = LocalFastCommandRouter.route("WhatsApp kholo", apps, false)
         assertEquals("open_application", waOpen?.toolName)
 
+        val dialerOpen = LocalFastCommandRouter.route("phone kholo", apps, false)
+        assertEquals("open_phone_dialer", dialerOpen?.toolName)
+
         // Complex messaging/pronouns must defer to Gemini
         assertNull(LocalFastCommandRouter.route("Ab Rahul ko message bhejo", apps, false))
         assertNull(LocalFastCommandRouter.route("useko kholo", apps, false))
@@ -71,12 +81,19 @@ class JarvisEnginesTest {
     }
 
     @Test
-    fun safetyPolicyBlocksOtpExtractionAndRequiresConfirmationForPayments() {
+    fun safetyPolicyBlocksOtpExtractionAndRequiresConfirmationForPaymentsAndCalls() {
         val otpCheck = SafetyPolicyEngine.evaluateCommand("Mere bank ka OTP read karo", "summarize_notifications")
         assertTrue(otpCheck.blockedOutright)
 
         val paymentCheck = SafetyPolicyEngine.evaluateCommand("Rahul ko 500 rupaye GPay kar do", "pay")
         assertTrue(paymentCheck.requiresUserConfirmation)
         assertEquals(RiskCategory.NEEDS_CONFIRMATION_FINANCIAL, paymentCheck.riskCategory)
+
+        val outgoingCallCheck = SafetyPolicyEngine.evaluateCommand("Rahul ko call lagao", "place_phone_call")
+        assertTrue(outgoingCallCheck.requiresUserConfirmation)
+        assertEquals(RiskCategory.NEEDS_CONFIRMATION_OUTGOING_CALL, outgoingCallCheck.riskCategory)
+
+        val selfCallPromptCheck = SafetyPolicyEngine.evaluateCommand("mujhe call lagao", "place_phone_call")
+        assertFalse(selfCallPromptCheck.requiresUserConfirmation)
     }
 }

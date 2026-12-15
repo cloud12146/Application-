@@ -226,7 +226,8 @@ export interface PendingConfirmation {
     | "share_private"
     | "install_uninstall"
     | "security_settings"
-    | "ambiguous_recipient";
+    | "ambiguous_recipient"
+    | "outgoing_call";
   reason: string;
   summary: string;
   candidates?: IndexedContact[];

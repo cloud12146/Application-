@@ -3,6 +3,7 @@ package com.jarvis.operator.safety
 enum class RiskCategory {
     SAFE_READ_OR_LAUNCH,
     NEEDS_CONFIRMATION_MESSAGE_AMBIGUOUS,
+    NEEDS_CONFIRMATION_OUTGOING_CALL,
     NEEDS_CONFIRMATION_FINANCIAL,
     NEEDS_CONFIRMATION_DELETE_FILE,
     NEEDS_CONFIRMATION_PUBLISH_POST,
@@ -110,6 +111,17 @@ object SafetyPolicyEngine {
                 riskCategory = RiskCategory.NEEDS_CONFIRMATION_SECURITY_SETTINGS,
                 reason = "Changing Android security settings requires owner confirmation.",
                 confirmationPrompt = "Open security settings for your manual review?"
+            )
+        }
+
+        val isBareSelfCallPrompt = lower.contains("mujhe call") || lower.contains("call me") || lower.contains("call myself") || lower.contains("मुझे कॉल")
+        if (toolName == "place_phone_call" && !isBareSelfCallPrompt) {
+            return SafetyAssessment(
+                allowedToProceedDirectly = false,
+                requiresUserConfirmation = true,
+                riskCategory = RiskCategory.NEEDS_CONFIRMATION_OUTGOING_CALL,
+                reason = "Outgoing phone calls must be confirmed by the owner before dialing.",
+                confirmationPrompt = "Confirm outgoing call before dialing?"
             )
         }
 

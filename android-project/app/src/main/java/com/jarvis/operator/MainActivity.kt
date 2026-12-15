@@ -195,13 +195,20 @@ class MainActivity : ComponentActivity() {
 
                 femaleVoice.stopImmediately()
                 stopInActivityRecognizer()
-                VoiceForegroundService.updateMode(
-                    if (isPausedByVoice) VoiceSessionMode.PAUSED else VoiceSessionMode.ACTIVE_LISTENING
-                )
+                VoiceForegroundService.updateMode(VoiceSessionMode.PAUSED)
 
                 val rec = SpeechRecognizer.createSpeechRecognizer(this)
                 rec.setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        if (isActivityForeground &&
+                            VoiceForegroundService.sessionMode.value != VoiceSessionMode.SPEAKING &&
+                            VoiceForegroundService.sessionMode.value != VoiceSessionMode.THINKING
+                        ) {
+                            VoiceForegroundService.updateMode(
+                                if (isPausedByVoice) VoiceSessionMode.PAUSED else VoiceSessionMode.ACTIVE_LISTENING
+                            )
+                        }
+                    }
                     override fun onBeginningOfSpeech() {}
                     override fun onRmsChanged(rmsdB: Float) {
                         if (!isPausedByVoice && VoiceForegroundService.sessionMode.value == VoiceSessionMode.ACTIVE_LISTENING) {
@@ -224,6 +231,7 @@ class MainActivity : ComponentActivity() {
                             VoiceForegroundService.sessionMode.value != VoiceSessionMode.SPEAKING &&
                             VoiceForegroundService.sessionMode.value != VoiceSessionMode.THINKING
                         ) {
+                            VoiceForegroundService.updateMode(VoiceSessionMode.PAUSED)
                             micRestartJob?.cancel()
                             micRestartJob = lifecycleScope.launch {
                                 delay(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 550L else 320L)
@@ -263,7 +271,17 @@ class MainActivity : ComponentActivity() {
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 280L)
                 }
                 activeSpeechRecognizer = rec
-                rec.startListening(intent)
+                runCatching {
+                    rec.startListening(intent)
+                }.onFailure {
+                    stopInActivityRecognizer()
+                    VoiceForegroundService.updateMode(VoiceSessionMode.PAUSED)
+                    micRestartJob?.cancel()
+                    micRestartJob = lifecycleScope.launch {
+                        delay(350L)
+                        launchVoiceMic()
+                    }
+                }
             }
 
             fun scheduleAutoListeningRestart(delayMs: Long = 120L) {
@@ -312,9 +330,7 @@ class MainActivity : ComponentActivity() {
                 }
                 if (hasMic) {
                     if (VoiceForegroundService.sessionMode.value == VoiceSessionMode.PERMISSION_REQUIRED) {
-                        VoiceForegroundService.updateMode(
-                            if (isPausedByVoice) VoiceSessionMode.PAUSED else VoiceSessionMode.ACTIVE_LISTENING
-                        )
+                        VoiceForegroundService.updateMode(VoiceSessionMode.PAUSED)
                     }
                     if (isActivityForeground && activeSpeechRecognizer == null &&
                         VoiceForegroundService.sessionMode.value != VoiceSessionMode.SPEAKING &&
@@ -376,7 +392,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            fun speakAndContinue(text: String, routeTag: String = "", responseMs: Long = 0L) {
+            fun speakAndContinue(
+                text: String,
+                routeTag: String = "",
+                turnStartMs: Long = 0L,
+                responseMs: Long = 0L
+            ) {
                 lastReply = text
                 recentTurns.add("assistant" to text)
                 // Always close active SpeechRecognizer cleanly BEFORE TTS starts to prevent mic/TTS audio conflict
@@ -386,15 +407,18 @@ class MainActivity : ComponentActivity() {
                     text = text,
                     onFirstAudioMs = { firstAudioMs ->
                         if (routeTag.isNotEmpty()) {
-                            lastLatencySummary = "$routeTag: ${responseMs}ms response · ${firstAudioMs}ms first audio"
+                            val totalMicToAudio = if (turnStartMs > 0L) {
+                                (SystemClock.elapsedRealtime() - turnStartMs).coerceAtLeast(1L)
+                            } else {
+                                firstAudioMs
+                            }
+                            lastLatencySummary = "$routeTag: ${responseMs}ms logic · ${totalMicToAudio}ms mic-to-audio"
                         }
                     },
                     onFinished = {
                         runOnUiThread {
-                            VoiceForegroundService.updateMode(
-                                if (isPausedByVoice) VoiceSessionMode.PAUSED else VoiceSessionMode.ACTIVE_LISTENING
-                            )
-                            scheduleAutoListeningRestart(250L)
+                            VoiceForegroundService.updateMode(VoiceSessionMode.PAUSED)
+                            scheduleAutoListeningRestart(120L)
                         }
                     }
                 )
@@ -405,7 +429,8 @@ class MainActivity : ComponentActivity() {
                 args: Map<String, String>,
                 aliases: Map<String, String>,
                 utterance: String,
-                dao: com.jarvis.operator.memory.JarvisMemoryDao
+                dao: com.jarvis.operator.memory.JarvisMemoryDao,
+                isCallConfirmed: Boolean = false
             ): AutomationStepResult {
                 return when (toolName) {
                     "toggle_flashlight" -> hardwareOperator.setFlashlight(args["enabled"] != "false")
@@ -414,6 +439,7 @@ class MainActivity : ComponentActivity() {
                     "open_settings_screen" -> hardwareOperator.openSettingsScreen(args["settingType"] ?: "bluetooth")
                     "open_camera" -> hardwareOperator.openCamera()
                     "open_gallery" -> automationEngine.openGallery()
+                    "open_phone_dialer" -> automationEngine.openPhoneDialer()
                     "prepare_sms_message" -> hardwareOperator.prepareSms(
                         args["recipientQuery"] ?: "",
                         args["messageText"] ?: "",
@@ -424,7 +450,7 @@ class MainActivity : ComponentActivity() {
                         args["minute"]?.toIntOrNull() ?: 0,
                         args["label"] ?: "JARVIS Alarm"
                     )
-                    "place_phone_call" -> automationEngine.placeCall(args["recipientQuery"] ?: "", aliases)
+                    "place_phone_call" -> automationEngine.placeCall(args["recipientQuery"] ?: "", aliases, isCallConfirmed)
                     "search_youtube" -> automationEngine.searchYouTube(args["query"] ?: "")
                     "summarize_unread_notifications" -> automationEngine.summarizeUnreadNotifications()
                     "search_local_files_and_images" -> automationEngine.findYesterdayGalleryPhotos()
@@ -457,6 +483,27 @@ class MainActivity : ComponentActivity() {
                     "local_instant_reply" -> {
                         AutomationStepResult("Instant", true, args["reply"] ?: "जी बोलिए।")
                     }
+                    "open_device_admin_setup" -> {
+                        val intent = com.jarvis.operator.admin.JarvisDeviceAdminReceiver.createActivationIntent(this@MainActivity)
+                        runOnUiThread { settingsResultLauncher.launch(intent) }
+                        AutomationStepResult(
+                            "Phone Administrator",
+                            true,
+                            "Android Device Administrator सेटअप स्क्रीन खोल दी है। कृपया Activate पर टैप करें।"
+                        )
+                    }
+                    "system_global_action" -> {
+                        hardwareOperator.performSystemAction(args["actionType"] ?: "home")
+                    }
+                    "control_brightness" -> {
+                        hardwareOperator.controlBrightness(args["direction"] ?: "up")
+                    }
+                    "device_scroll" -> {
+                        hardwareOperator.scrollScreen(args["direction"] ?: "down")
+                    }
+                    "click_screen_text" -> {
+                        hardwareOperator.clickScreenLabel(args["labelQuery"] ?: "")
+                    }
                     else -> AutomationStepResult(toolName, true, "हो गया।")
                 }
             }
@@ -465,9 +512,28 @@ class MainActivity : ComponentActivity() {
                 activeVoiceJob?.cancel()
                 activeVoiceJob = lifecycleScope.launch {
                     val turnStart = SystemClock.elapsedRealtime()
-                    recentTurns.add("user" to utterance)
                     val dao = roomDb.memoryDao()
                     val aliases = dao.getAllAliases().associate { it.aliasLower to it.contactDisplayName }
+
+                    // Confirmed outgoing phone call shortcut
+                    if (utterance.startsWith("__CONFIRMED_CALL__:")) {
+                        val confirmedTarget = utterance.removePrefix("__CONFIRMED_CALL__:").trim()
+                        val callRes = automationEngine.placeCall(confirmedTarget, aliases, confirmedByOwner = true)
+                        val responseMs = SystemClock.elapsedRealtime() - turnStart
+                        dao.insertTaskLog(
+                            TaskLogEntity(
+                                id = "log_${System.currentTimeMillis()}",
+                                spokenCommand = "Confirmed call to $confirmedTarget",
+                                toolUsed = "place_phone_call",
+                                status = if (callRes.success) "VERIFIED" else "FAILED",
+                                evidence = callRes.evidence
+                            )
+                        )
+                        speakAndContinue(callRes.evidence, "Confirmed Call", turnStart, responseMs)
+                        return@launch
+                    }
+
+                    recentTurns.add("user" to utterance)
 
                     // 1. Deterministic On-Device Fast-Path (< 2ms, zero Gemini call)
                     val localMatch = LocalFastCommandRouter.route(utterance, apps, pendingRecipient != null)
@@ -483,7 +549,7 @@ class MainActivity : ComponentActivity() {
                                 evidence = stepResult.evidence
                             )
                         )
-                        speakAndContinue(stepResult.evidence.ifBlank { "हो गया।" }, "On-Device Fast-Path", responseMs)
+                        speakAndContinue(stepResult.evidence.ifBlank { "हो गया।" }, "On-Device Fast-Path", turnStart, responseMs)
                         return@launch
                     }
 
@@ -515,6 +581,30 @@ class MainActivity : ComponentActivity() {
                             pendingRecipient = call.args["recipientQuery"]
                             spokenReply = call.args["spokenPrompt"] ?: "जी, क्या मैसेज भेजना है?"
                             break
+                        }
+
+                        if (call.name == "place_phone_call") {
+                            val q = call.args["recipientQuery"]?.trim().orEmpty()
+                            val target = automationEngine.resolveCallTarget(q, aliases)
+                            if (target != null) {
+                                // Prepare call on dialer & require confirmation before placing outgoing call
+                                automationEngine.placeCall(q, aliases, confirmedByOwner = false)
+                                val prompt = "क्या मैं ${target.displayName} (${target.phoneNumber}) को कॉल लगाऊँ? कृपया 'हाँ' बोलें या Confirm करें।"
+                                pendingUtterance = "__CONFIRMED_CALL__:${target.displayName}"
+                                pendingSafety = SafetyPolicyEngine.evaluateCommand(utterance, "place_phone_call")
+                                    .copy(confirmationPrompt = prompt)
+                                dao.insertTaskLog(
+                                    TaskLogEntity(
+                                        id = "log_${System.currentTimeMillis()}",
+                                        spokenCommand = SafetyPolicyEngine.redactSensitiveTokens(utterance),
+                                        toolUsed = "place_phone_call",
+                                        status = "AWAITING_CONFIRMATION",
+                                        evidence = "Prepared call to ${target.displayName} (${target.phoneNumber})."
+                                    )
+                                )
+                                speakAndContinue(prompt, "Call Confirmation", turnStart, responseMs)
+                                return@launch
+                            }
                         }
 
                         val stepResult = when (call.name) {
@@ -554,7 +644,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    speakAndContinue(spokenReply.ifBlank { "हो गया।" }, "Gemini (${plan.model})", responseMs)
+                    speakAndContinue(spokenReply.ifBlank { "हो गया।" }, "Gemini (${plan.model})", turnStart, responseMs)
                 }
             }
 
