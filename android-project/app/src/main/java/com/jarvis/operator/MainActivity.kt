@@ -131,7 +131,7 @@ class MainActivity : ComponentActivity() {
             var languagePref by remember { mutableStateOf("Hinglish") }
             var healthStatus by remember { mutableStateOf(HealthCheckStatus(status = "checking...")) }
             var connectionSnapshot by remember { mutableStateOf(setupManager.scanAllPermissionsAndCapabilities()) }
-            var showSetupWizard by remember { mutableStateOf(false) }
+            var showSetupWizard by remember { mutableStateOf(!prefs.getBoolean("wizard_done", false)) }
             var micPermissionGranted by remember {
                 mutableStateOf(
                     ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
