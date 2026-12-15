@@ -716,8 +716,8 @@ async function startServer() {
             config: {
               systemInstruction,
               tools: [{ functionDeclarations: geminiToolDeclarations }],
-              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-              temperature: 0.25,
+              // Gemini 4 does not accept MINIMAL thinking or temperature overrides.
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
               maxOutputTokens: 160,
             },
           });
