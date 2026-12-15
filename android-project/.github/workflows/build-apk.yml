@@ -1,0 +1,43 @@
+name: Build JARVIS Android 15 ARM64 APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Resolve Android Project Directory
+        id: dirs
+        run: |
+          if [ -f "settings.gradle.kts" ]; then
+            echo "workdir=." >> $GITHUB_OUTPUT
+          elif [ -f "android-project/settings.gradle.kts" ]; then
+            echo "workdir=android-project" >> $GITHUB_OUTPUT
+          else
+            echo "Android project directory not found" >&2
+            exit 1
+          fi
+      - name: Run Unit Tests
+        working-directory: ${{ steps.dirs.outputs.workdir }}
+        run: gradle testDebugUnitTest --stacktrace
+      - name: Build Debug APK (ARM64)
+        working-directory: ${{ steps.dirs.outputs.workdir }}
+        run: gradle assembleDebug --stacktrace
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-operator-cph2467-arm64-debug
+          path: ${{ steps.dirs.outputs.workdir }}/app/build/outputs/apk/debug/*.apk

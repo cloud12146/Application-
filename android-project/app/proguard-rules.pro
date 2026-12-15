@@ -1,0 +1,3 @@
+-keep class com.jarvis.operator.ai.** { *; }
+-keep class com.jarvis.operator.memory.** { *; }
+-keepattributes *Annotation*

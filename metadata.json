@@ -1,0 +1,6 @@
+{
+  "name": "JARVIS Phone Operator",
+  "description": "Personal Android 15 AI phone operator console, Hindi voice automation engine, and complete native Kotlin source project for OnePlus Nord 3 Lite (CPH2467).",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
