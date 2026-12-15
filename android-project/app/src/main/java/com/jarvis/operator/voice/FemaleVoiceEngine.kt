@@ -76,6 +76,8 @@ class FemaleVoiceEngine(private val context: Context) : TextToSpeech.OnInitListe
 
     private var tts: TextToSpeech? = null
     private var offlineReady = false
+    private var pendingOfflineText: String? = null
+    private var pendingOfflineEpoch: Long = 0L
     private var mediaPlayer: MediaPlayer? = null
     private var visualizer: Visualizer? = null
     private var activeCall: Call? = null
@@ -100,7 +102,13 @@ class FemaleVoiceEngine(private val context: Context) : TextToSpeech.OnInitListe
     }
 
     override fun onInit(status: Int) {
-        if (status != TextToSpeech.SUCCESS) return
+        if (status != TextToSpeech.SUCCESS) {
+            offlineReady = false
+            pendingOfflineText = null
+            _isSpeaking.value = false
+            onSpeechFinishedCallback?.invoke()
+            return
+        }
         offlineReady = true
         val engine = tts ?: return
         engine.setPitch(speechPitch)
@@ -130,6 +138,13 @@ class FemaleVoiceEngine(private val context: Context) : TextToSpeech.OnInitListe
         })
         selectOfflineIndianFemaleVoice(preferHindi = true)
         refreshDiagnostics()
+
+        val queuedText = pendingOfflineText
+        val queuedEpoch = pendingOfflineEpoch
+        pendingOfflineText = null
+        if (queuedText != null && queuedEpoch == speechEpoch.get()) {
+            speakOfflineFallback(queuedText, queuedEpoch)
+        }
     }
 
     fun refreshDiagnostics(): TtsEngineDiagnostics {
@@ -175,7 +190,7 @@ class FemaleVoiceEngine(private val context: Context) : TextToSpeech.OnInitListe
 
         if (voiceOption == FemaleVoiceOption.OFFLINE_DEVICE) {
             onFirstAudioMs?.invoke(SystemClock.elapsedRealtime() - t0)
-            speakOfflineFallback(text)
+            speakOfflineFallback(text, epoch)
             return
         }
 
@@ -200,7 +215,7 @@ class FemaleVoiceEngine(private val context: Context) : TextToSpeech.OnInitListe
                         firstAudioReported = true
                         onFirstAudioMs?.invoke(SystemClock.elapsedRealtime() - t0)
                     }
-                    speakOfflineFallback(remaining)
+                    speakOfflineFallback(remaining, epoch)
                     return@launch
                 }
 
@@ -411,15 +426,27 @@ class FemaleVoiceEngine(private val context: Context) : TextToSpeech.OnInitListe
             }
         }
 
-    private fun speakOfflineFallback(text: String) {
+    private fun speakOfflineFallback(text: String, epoch: Long = speechEpoch.get()) {
+        if (epoch != speechEpoch.get()) return
         if (!offlineReady) {
-            _isSpeaking.value = false
-            onSpeechFinishedCallback?.invoke()
+            // TextToSpeech initialization is asynchronous. Queue the fallback instead of
+            // silently dropping the first reply when Gemini TTS is unavailable or quota-limited.
+            pendingOfflineText = text
+            pendingOfflineEpoch = epoch
             return
         }
         val hasDevanagari = text.any { it in '\u0900'..'\u097F' }
         selectOfflineIndianFemaleVoice(preferHindi = hasDevanagari)
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), "jarvis_${System.currentTimeMillis()}")
+        val result = tts?.speak(
+            text,
+            TextToSpeech.QUEUE_FLUSH,
+            Bundle(),
+            "jarvis_${System.currentTimeMillis()}"
+        ) ?: TextToSpeech.ERROR
+        if (result == TextToSpeech.ERROR) {
+            _isSpeaking.value = false
+            onSpeechFinishedCallback?.invoke()
+        }
     }
 
     private fun selectOfflineIndianFemaleVoice(preferHindi: Boolean) {
@@ -447,6 +474,7 @@ class FemaleVoiceEngine(private val context: Context) : TextToSpeech.OnInitListe
 
     fun stopImmediately() {
         speechEpoch.incrementAndGet()
+        pendingOfflineText = null
         activeSpeakJob?.cancel()
         activeSpeakJob = null
         activeCall?.cancel()

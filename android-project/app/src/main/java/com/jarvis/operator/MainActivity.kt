@@ -36,6 +36,7 @@ import com.jarvis.operator.operator.CrossAppAutomationEngine
 import com.jarvis.operator.operator.DeviceHardwareOperator
 import com.jarvis.operator.operator.LocalFastCommandRouter
 import com.jarvis.operator.operator.MessageOperator
+import com.jarvis.operator.operator.DeliveryEvidenceState
 import com.jarvis.operator.operator.VoiceConfirmDecision
 import com.jarvis.operator.safety.SafetyAssessment
 import com.jarvis.operator.safety.SafetyPolicyEngine
@@ -130,7 +131,7 @@ class MainActivity : ComponentActivity() {
             var languagePref by remember { mutableStateOf("Hinglish") }
             var healthStatus by remember { mutableStateOf(HealthCheckStatus(status = "checking...")) }
             var connectionSnapshot by remember { mutableStateOf(setupManager.scanAllPermissionsAndCapabilities()) }
-            var showSetupWizard by remember { mutableStateOf(false) }
+            var showSetupWizard by remember { mutableStateOf(!prefs.getBoolean("wizard_done", false)) }
             var micPermissionGranted by remember {
                 mutableStateOf(
                     ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -138,6 +139,7 @@ class MainActivity : ComponentActivity() {
             }
             var initialPermissionsPrompted by remember { mutableStateOf(false) }
             var isPausedByVoice by remember { mutableStateOf(false) }
+            var isSessionEnded by remember { mutableStateOf(false) }
             var pendingSpecialQueue by remember { mutableStateOf<List<AndroidPermissionStatusItem>>(emptyList()) }
             var lastLatencySummary by remember { mutableStateOf<String?>(null) }
 
@@ -168,102 +170,29 @@ class MainActivity : ComponentActivity() {
             }
 
             fun launchVoiceMic() {
-                if (!isActivityForeground) return
-                val currentMode = VoiceForegroundService.sessionMode.value
-                if (currentMode == VoiceSessionMode.SPEAKING || currentMode == VoiceSessionMode.THINKING) {
-                    return
-                }
-
+                if (!isActivityForeground || isSessionEnded) return
                 val hasMicPerm = ContextCompat.checkSelfPermission(
                     this,
                     Manifest.permission.RECORD_AUDIO
                 ) == PackageManager.PERMISSION_GRANTED
                 micPermissionGranted = hasMicPerm
-
                 if (!hasMicPerm) {
-                    stopInActivityRecognizer()
                     VoiceForegroundService.updateMode(VoiceSessionMode.PERMISSION_REQUIRED)
                     return
                 }
-
                 if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-                    stopInActivityRecognizer()
                     lastReply = "इस डिवाइस पर Android Speech Recognition सेवा उपलब्ध नहीं है।"
                     VoiceForegroundService.updateMode(VoiceSessionMode.PERMISSION_REQUIRED)
                     return
                 }
-
-                femaleVoice.stopImmediately()
-                stopInActivityRecognizer()
-                VoiceForegroundService.updateMode(
-                    if (isPausedByVoice) VoiceSessionMode.PAUSED else VoiceSessionMode.ACTIVE_LISTENING
-                )
-
-                val rec = SpeechRecognizer.createSpeechRecognizer(this)
-                rec.setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {}
-                    override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(rmsdB: Float) {
-                        if (!isPausedByVoice && VoiceForegroundService.sessionMode.value == VoiceSessionMode.ACTIVE_LISTENING) {
-                            VoiceForegroundService.updateAudioRms((rmsdB + 2f) / 12f)
-                        }
-                    }
-                    override fun onBufferReceived(buffer: ByteArray?) {}
-                    override fun onEndOfSpeech() {
-                        VoiceForegroundService.updateAudioRms(0f)
-                    }
-                    override fun onError(error: Int) {
-                        VoiceForegroundService.updateAudioRms(0f)
-                        if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                            micPermissionGranted = false
-                            stopInActivityRecognizer()
-                            VoiceForegroundService.updateMode(VoiceSessionMode.PERMISSION_REQUIRED)
-                            return
-                        }
-                        if (isActivityForeground &&
-                            VoiceForegroundService.sessionMode.value != VoiceSessionMode.SPEAKING &&
-                            VoiceForegroundService.sessionMode.value != VoiceSessionMode.THINKING
-                        ) {
-                            micRestartJob?.cancel()
-                            micRestartJob = lifecycleScope.launch {
-                                delay(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 550L else 320L)
-                                launchVoiceMic()
-                            }
-                        }
-                    }
-                    override fun onResults(results: Bundle?) {
-                        VoiceForegroundService.updateAudioRms(0f)
-                        val spoken = results
-                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull()
-                            ?.trim()
-                            .orEmpty()
-                        if (spoken.isNotEmpty()) {
-                            onSpeechCaptured?.invoke(spoken)
-                        } else if (isActivityForeground) {
-                            micRestartJob?.cancel()
-                            micRestartJob = lifecycleScope.launch {
-                                delay(220L)
-                                launchVoiceMic()
-                            }
-                        }
-                    }
-                    override fun onPartialResults(partialResults: Bundle?) {}
-                    override fun onEvent(eventType: Int, params: Bundle?) {}
-                })
-
-                val langTag = if (languagePref == "Indian English") "en-IN" else "hi-IN"
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 500L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 280L)
+                val serviceIntent = Intent(this@MainActivity, VoiceForegroundService::class.java)
+                    .setAction(VoiceForegroundService.ACTION_START_WAKE)
+                runCatching {
+                    ContextCompat.startForegroundService(this@MainActivity, serviceIntent)
+                }.onFailure {
+                    lastReply = "Background voice service शुरू नहीं हो सकी: ${it.localizedMessage ?: "permission error"}"
+                    VoiceForegroundService.updateMode(VoiceSessionMode.PERMISSION_REQUIRED)
                 }
-                activeSpeechRecognizer = rec
-                rec.startListening(intent)
             }
 
             fun scheduleAutoListeningRestart(delayMs: Long = 120L) {
@@ -343,6 +272,8 @@ class MainActivity : ComponentActivity() {
                         Lifecycle.Event.ON_PAUSE -> {
                             isActivityForeground = false
                             stopInActivityRecognizer()
+                            // Keep the explicitly started microphone foreground service alive
+                            // across screen lock / Activity pause. Android shows its ongoing notification.
                         }
                         else -> Unit
                     }
@@ -376,11 +307,22 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            fun speakAndContinue(text: String, routeTag: String = "", responseMs: Long = 0L) {
+            fun speakAndContinue(
+                text: String,
+                routeTag: String = "",
+                responseMs: Long = 0L,
+                resumeListening: Boolean = true
+            ) {
                 lastReply = text
                 recentTurns.add("assistant" to text)
                 // Always close active SpeechRecognizer cleanly BEFORE TTS starts to prevent mic/TTS audio conflict
                 stopInActivityRecognizer()
+                runCatching {
+                    startService(
+                        Intent(this@MainActivity, VoiceForegroundService::class.java)
+                            .setAction(VoiceForegroundService.ACTION_PAUSE_LISTENING)
+                    )
+                }
                 VoiceForegroundService.updateMode(VoiceSessionMode.SPEAKING)
                 femaleVoice.speak(
                     text = text,
@@ -391,10 +333,24 @@ class MainActivity : ComponentActivity() {
                     },
                     onFinished = {
                         runOnUiThread {
-                            VoiceForegroundService.updateMode(
-                                if (isPausedByVoice) VoiceSessionMode.PAUSED else VoiceSessionMode.ACTIVE_LISTENING
-                            )
-                            scheduleAutoListeningRestart(250L)
+                            if (resumeListening && !isSessionEnded) {
+                                VoiceForegroundService.updateMode(
+                                    if (isPausedByVoice) VoiceSessionMode.PAUSED else VoiceSessionMode.ACTIVE_LISTENING
+                                )
+                                scheduleAutoListeningRestart(250L)
+                            } else {
+                                VoiceForegroundService.updateMode(VoiceSessionMode.PAUSED)
+                                if (!resumeListening) {
+                                    runCatching {
+                                        startService(
+                                            Intent(this@MainActivity, VoiceForegroundService::class.java)
+                                                .setAction(VoiceForegroundService.ACTION_STOP_SERVICE)
+                                        )
+                                    }
+                                } else {
+                                    scheduleAutoListeningRestart(250L)
+                                }
+                            }
                         }
                     }
                 )
@@ -441,9 +397,11 @@ class MainActivity : ComponentActivity() {
                             messageText = args["messageText"] ?: "",
                             aliases = aliases
                         )
-                        pendingRecipient = null
-                        lastActiveSender = msgRes.recipient?.displayName
-                        AutomationStepResult("WhatsApp", true, msgRes.evidence)
+                        val actionCompleted = msgRes.state == DeliveryEvidenceState.SENT_VERIFIED_BY_NOTIFICATION_REPLY ||
+                            msgRes.state == DeliveryEvidenceState.OPENED_PREFILLED_FOR_USER_CONFIRMATION
+                        pendingRecipient = if (actionCompleted) null else target
+                        msgRes.recipient?.displayName?.let { lastActiveSender = it }
+                        AutomationStepResult("WhatsApp", actionCompleted, msgRes.evidence)
                     }
                     "open_application" -> {
                         val target = appEngine.searchApps(args["appQuery"] ?: "").firstOrNull()
@@ -457,7 +415,11 @@ class MainActivity : ComponentActivity() {
                     "local_instant_reply" -> {
                         AutomationStepResult("Instant", true, args["reply"] ?: "जी बोलिए।")
                     }
-                    else -> AutomationStepResult(toolName, true, "हो गया।")
+                    else -> AutomationStepResult(
+                        toolName,
+                        false,
+                        "यह action अभी इस Android build में उपलब्ध नहीं है; कोई device action execute नहीं किया गया।"
+                    )
                 }
             }
 
@@ -542,7 +504,9 @@ class MainActivity : ComponentActivity() {
                             else -> dispatchToolCall(call.name, call.args, aliases, utterance, dao)
                         }
 
-                        if (spokenReply.isBlank()) spokenReply = stepResult.evidence
+                        if (call.name == "resolve_and_send_whatsapp" || spokenReply.isBlank()) {
+                            spokenReply = stepResult.evidence
+                        }
                         dao.insertTaskLog(
                             TaskLogEntity(
                                 id = "log_${System.currentTimeMillis()}",
@@ -592,15 +556,28 @@ class MainActivity : ComponentActivity() {
                         interruptAndRelisten()
                         return
                     }
-                    WakeCommandResult.END_SESSION, WakeCommandResult.ENTER_STANDBY -> {
+                    WakeCommandResult.END_SESSION -> {
+                        isSessionEnded = true
                         isPausedByVoice = true
                         activeVoiceJob?.cancel()
                         femaleVoice.stopImmediately()
                         stopInActivityRecognizer()
-                        speakAndContinue("ठीक है, मैं सुनना रोक रही हूँ। वापस शुरू करने के लिए 'Jarvis suno' बोलें।")
+                        speakAndContinue(
+                            "ठीक है, JARVIS session बंद कर रही हूँ। दोबारा शुरू करने के लिए app खोलें।",
+                            resumeListening = false
+                        )
+                        return
+                    }
+                    WakeCommandResult.ENTER_STANDBY -> {
+                        isPausedByVoice = true
+                        activeVoiceJob?.cancel()
+                        femaleVoice.stopImmediately()
+                        stopInActivityRecognizer()
+                        speakAndContinue("ठीक है, standby में जा रही हूँ। 'Jarvis suno' बोलकर वापस बुलाएँ।")
                         return
                     }
                     WakeCommandResult.ACTIVATE_LISTENING -> {
+                        isSessionEnded = false
                         isPausedByVoice = false
                         if (remainder.isBlank()) {
                             speakAndContinue("जी, बोलिए।")

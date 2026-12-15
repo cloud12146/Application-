@@ -20,6 +20,8 @@ enum class SetupActionType {
     OPEN_NOTIFICATION_LISTENER_SETTINGS,
     OPEN_ACCESSIBILITY_SETTINGS,
     OPEN_BATTERY_OPTIMIZATION,
+    OPEN_AUTO_START_SETTINGS,
+    OPEN_BACKGROUND_ACTIVITY_SETTINGS,
     REQUEST_DEFAULT_ASSISTANT,
     OPEN_APP_DETAILS,
     INFO_ONLY
@@ -199,6 +201,24 @@ class PhoneSetupManager(private val context: Context) {
                 optional = true
             ),
             AndroidPermissionStatusItem(
+                id = "auto_start",
+                label = "Auto-start (OnePlus)",
+                granted = false,
+                statusText = "Check in OnePlus Settings",
+                explanation = "OxygenOS version ke hisaab se Auto-launch / Auto-start setting alag ho sakti hai. JARVIS relevant settings kholegi; agar option dikhe to Allow karein. Android is status ko app se reliably verify nahi karta.",
+                actionType = SetupActionType.OPEN_AUTO_START_SETTINGS,
+                optional = true
+            ),
+            AndroidPermissionStatusItem(
+                id = "background_activity",
+                label = "Background Activity",
+                granted = false,
+                statusText = "Check in App Info",
+                explanation = "App Info mein Battery / Background activity / Allow background usage option dikhe to enable karein. Har OxygenOS version mein yeh toggle available nahi hota.",
+                actionType = SetupActionType.OPEN_BACKGROUND_ACTIVITY_SETTINGS,
+                optional = true
+            ),
+            AndroidPermissionStatusItem(
                 id = "default_assistant",
                 label = "Default Digital Assistant",
                 granted = defaultAssistant,
@@ -226,6 +246,12 @@ class PhoneSetupManager(private val context: Context) {
             SetupActionType.OPEN_BATTERY_OPTIMIZATION ->
                 Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
                     data = Uri.parse("package:${context.packageName}")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            SetupActionType.OPEN_AUTO_START_SETTINGS -> buildOnePlusAutoStartIntent()
+            SetupActionType.OPEN_BACKGROUND_ACTIVITY_SETTINGS ->
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:" + context.packageName)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
             SetupActionType.REQUEST_DEFAULT_ASSISTANT ->
@@ -269,11 +295,35 @@ class PhoneSetupManager(private val context: Context) {
         return snapshot.permissions.filter {
             !it.granted && it.actionType in listOf(
                 SetupActionType.OPEN_BATTERY_OPTIMIZATION,
+                SetupActionType.OPEN_AUTO_START_SETTINGS,
+                SetupActionType.OPEN_BACKGROUND_ACTIVITY_SETTINGS,
                 SetupActionType.OPEN_NOTIFICATION_LISTENER_SETTINGS,
                 SetupActionType.REQUEST_DEFAULT_ASSISTANT,
                 SetupActionType.OPEN_ACCESSIBILITY_SETTINGS
             )
         }
+    }
+
+    private fun buildOnePlusAutoStartIntent(): Intent {
+        val candidates = listOf(
+            Intent().setClassName(
+                "com.oneplus.security",
+                "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity"
+            ),
+            Intent().setClassName(
+                "com.coloros.safecenter",
+                "com.coloros.safecenter.startupapp.StartupAppListActivity"
+            ),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(
+                Uri.parse("package:" + context.packageName)
+            )
+        )
+        return candidates.firstOrNull { it.resolveActivity(context.packageManager) != null }
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ?: Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:" + context.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
     }
 
     private fun hasPerm(permission: String): Boolean =
