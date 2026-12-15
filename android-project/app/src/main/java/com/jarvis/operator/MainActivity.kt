@@ -452,10 +452,10 @@ class MainActivity : ComponentActivity() {
                             messageText = args["messageText"] ?: "",
                             aliases = aliases
                         )
-                        pendingRecipient = null
-                        lastActiveSender = msgRes.recipient?.displayName
                         val actionCompleted = msgRes.state == DeliveryEvidenceState.SENT_VERIFIED_BY_NOTIFICATION_REPLY ||
                             msgRes.state == DeliveryEvidenceState.OPENED_PREFILLED_FOR_USER_CONFIRMATION
+                        pendingRecipient = if (actionCompleted) null else target
+                        msgRes.recipient?.displayName?.let { lastActiveSender = it }
                         AutomationStepResult("WhatsApp", actionCompleted, msgRes.evidence)
                     }
                     "open_application" -> {
@@ -559,7 +559,9 @@ class MainActivity : ComponentActivity() {
                             else -> dispatchToolCall(call.name, call.args, aliases, utterance, dao)
                         }
 
-                        if (spokenReply.isBlank()) spokenReply = stepResult.evidence
+                        if (call.name == "resolve_and_send_whatsapp" || spokenReply.isBlank()) {
+                            spokenReply = stepResult.evidence
+                        }
                         dao.insertTaskLog(
                             TaskLogEntity(
                                 id = "log_${System.currentTimeMillis()}",
