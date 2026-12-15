@@ -1117,6 +1117,13 @@ export default function App() {
         </a>
       </header>
 
+      <div
+        role="status"
+        className="relative z-10 mx-4 mt-3 rounded-xl border border-amber-300/70 bg-amber-50/90 px-4 py-2.5 text-xs leading-relaxed text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/35 dark:text-amber-200"
+      >
+        Browser preview: microphone, Gemini responses, and voice playback can run here. Phone controls, contacts, calls, notifications, gallery access, and app launching are simulated in this web preview; use the native Android app for real device actions.
+      </div>
+
       {/* Pure Hands-Free Full-Screen Orb Interface (ZERO manual talk buttons / ZERO demo inputs) */}
       <main className="relative z-10 flex-1 flex flex-col items-center justify-between px-6 py-6 max-w-4xl w-full mx-auto">
         <div className="w-full flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-400">
