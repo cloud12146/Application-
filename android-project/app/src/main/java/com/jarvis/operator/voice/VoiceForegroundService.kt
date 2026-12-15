@@ -83,7 +83,7 @@ class VoiceForegroundService : Service() {
                 stopRecognizer()
                 _sessionMode.value = VoiceSessionMode.PAUSED
                 if (serviceRunning) {
-                    startForeground(NOTIFICATION_ID, buildNotification("JARVIS Paused — Say \"Jarvis suno\" when app is active"))
+                    startForeground(NOTIFICATION_ID, buildNotification("JARVIS Standby — Say \"Jarvis suno\" to wake"))
                 }
             }
             ACTION_STOP_SERVICE -> {
@@ -133,7 +133,16 @@ class VoiceForegroundService : Service() {
                     .orEmpty()
                 if (transcript.isNotEmpty()) {
                     _lastTranscript.value = transcript
-                    onTranscriptCallback?.invoke(transcript)
+                    val wake = classifyWakePhrase(transcript).first
+                    // In standby, ignore ordinary conversation and only react to an explicit wake phrase.
+                    if (_sessionMode.value != VoiceSessionMode.PAUSED ||
+                        wake == WakeCommandResult.ACTIVATE_LISTENING ||
+                        wake == WakeCommandResult.END_SESSION
+                    ) {
+                        onTranscriptCallback?.invoke(transcript)
+                    } else if (serviceRunning) {
+                        mainHandler.postDelayed({ startContinuousRecognizer() }, 250L)
+                    }
                 } else if (serviceRunning && (_sessionMode.value == VoiceSessionMode.ACTIVE_LISTENING || _sessionMode.value == VoiceSessionMode.PAUSED)) {
                     mainHandler.postDelayed({ startContinuousRecognizer() }, 250L)
                 }
