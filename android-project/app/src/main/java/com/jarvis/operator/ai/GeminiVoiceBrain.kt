@@ -183,5 +183,5 @@ class GeminiVoiceBrain {
     }
 
     private fun escape(s: String): String =
-        "\"\${s.replace("\\\\", "\\\\\\\\").replace("\"", "\\\\"").replace("\\n", "\\\\n")}\""
+        "\"\${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\""
 }
