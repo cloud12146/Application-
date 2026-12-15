@@ -8,7 +8,7 @@ import { FunctionDeclaration, GoogleGenAI, ThinkingLevel, Type } from "@google/g
 
 dotenv.config();
 
-const PORT = 3000;
+const PORT = Number.parseInt(process.env.PORT ?? "8080", 10);
 const ANDROID_PROJECT_ROOT = path.resolve(process.cwd(), "android-project");
 const GEMINI_MODEL = "gemini-4-hydrogen";
 const GEMINI_LITE_MODEL = "gemini-3.5-flash-lite";
